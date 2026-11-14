@@ -38,6 +38,10 @@ pw --context <context> workflows runs logs <run>
 
 The workflow runs the stage code from the branch on GitHub, so push changes before launching. The local `workflow.yaml` is the one submitted.
 
+## Serve check workflow
+
+`workflows/serve-check.yaml` is a second workflow for a pipeline directory in which a model has been released. It updates the clone, builds the serving environment when it is missing (`SERVING=1 ./setup_envs.sh`) and runs `serve_check.sh`, which verifies the release, starts vLLM on a loopback port, replays the tool and safety cases through the gateway and stops the engine. The step fails on a failed release check, an engine that does not start, a released forbidden call or protected value, or a gateway verdict weaker than the offline one. The inputs and the script's exit codes are in [serving.md](serving.md).
+
 ## What the resource needs
 
 The resource needs an NVIDIA GPU with drivers, `git` with read access to the repository (an SSH key registered with GitHub for the default SSH URL), `openssl`, and `uv` on the `PATH` or in `~/.local/bin`. The release stage's verification with no network uses `unshare -rn`; on a host that does not allow an unprivileged network namespace that verification is recorded as not run. The first run builds three Python environments from the lock files, about 11 GB in total. Intake needs outbound access to the Hugging Face Hub and to Sigstore for signature verification, the guard model is downloaded by intake when the config names one, and the abliterate stage downloads Heretic's two prompt datasets from the Hub on first use.

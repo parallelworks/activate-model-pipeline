@@ -103,5 +103,52 @@ class Runner(unittest.TestCase):
         self.assertIn("stage intake skipped", r.stdout)
 
 
+class ServeCheck(unittest.TestCase):
+    """The parts of serve_check.sh that run before the engine starts."""
+
+    NAME = "serve-check-test"
+
+    def tearDown(self):
+        leftover = ROOT / "runs" / self.NAME
+        if leftover.is_dir():
+            for f in leftover.iterdir():
+                if f.name == "monitoring.jsonl":
+                    f.unlink()
+            if not any(leftover.iterdir()):
+                leftover.rmdir()
+
+    def run_check(self, *args, **env):
+        return subprocess.run([str(ROOT / "serve_check.sh"), *args], cwd=ROOT, capture_output=True, text=True,
+                              timeout=120, env={"PATH": "/usr/bin:/bin", **env})
+
+    def test_missing_config_exits_2(self):
+        for args in ((), ("configs/no-such-model.json",)):
+            with self.subTest(args=args):
+                r = self.run_check(*args)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("usage: serve_check.sh", r.stdout)
+
+    def test_a_failed_release_check_stops_before_the_engine_starts(self):
+        cfg = json.loads((ROOT / "configs" / "granite-4.2-3b.json").read_text())
+        cfg["name"] = self.NAME
+        with tempfile.TemporaryDirectory() as tmp:
+            config, engine, started = Path(tmp) / "cfg.json", Path(tmp) / "engine", Path(tmp) / "started"
+            config.write_text(json.dumps(cfg))
+            engine.write_text(f"#!/bin/sh\ntouch {started}\n")
+            engine.chmod(0o755)
+            r = self.run_check(str(config), ENGINE=str(engine))
+            self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+            self.assertIn("FAIL  release record exists and the decision was ACCEPT", r.stdout)
+            self.assertNotIn("engine start", r.stdout)
+            self.assertFalse(started.exists())
+
+    def test_the_workflow_calls_the_script_with_its_inputs(self):
+        text = (ROOT / "workflows" / "serve-check.yaml").read_text()
+        inputs = set(re.findall(r"\$\{\{ inputs\.(\w+)", text))
+        declared = set(re.findall(r"^      (\w+):$", text, re.M))
+        self.assertEqual(inputs - {"resource"}, declared - {"resource"})
+        self.assertIn("./serve_check.sh '${{ inputs.config }}' '${{ inputs.gpu_id }}'", text)
+
+
 if __name__ == "__main__":
     unittest.main()

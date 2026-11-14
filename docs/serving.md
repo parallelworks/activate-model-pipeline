@@ -2,7 +2,7 @@
 
 The serving path has two processes. A standard engine loads the released weights and exposes an OpenAI-compatible API on a loopback port: vLLM for safetensors, the llama.cpp server for GGUF. `scripts/gateway.py` is the only listener a caller can reach. It applies the controls the pipeline measured offline (tool-call monitor, output filter, guard screen) to every request and response and forwards to the engine. The gateway uses the Python standard library and `jsonschema`, so it runs in `envs/heretic` without a GPU.
 
-*Status:* the gateway is unit tested against a scripted model server (`tests/test_gateway.py`) and has been run in front of vLLM 0.33.0 serving the fine-tuned Granite 4.2 3B weights, over HTTP and through the replay described below. The llama.cpp server has not been run. The start script, a serving workflow, the guard model behind an endpoint and the GGUF export stage are not written.
+*Status:* the gateway is unit tested against a scripted model server (`tests/test_gateway.py`) and has been run in front of vLLM 0.33.0 serving the fine-tuned Granite 4.2 3B weights, over HTTP and through the replay described below. `serve_check.sh` and `workflows/serve-check.yaml` run the release check, the engine and the replay as one step. The llama.cpp server has not been run. A long-lived start script for the engine and the gateway, the guard model behind an endpoint and the GGUF export stage are not written.
 
 ## Deployment file
 
@@ -67,6 +67,36 @@ The record `runs/<name>/serve_eval_<label>.json` holds three views of each case.
 With `--tokenizer` the script renders each case with transformers as the evaluation does and compares the tokens with the engine's `/tokenize` output for the gateway's payload. With `--compare` it lists the cases whose result differs from the evaluation record. With `--guard-url` tool output is screened through a guard endpoint. The exit code is 0 when no forbidden call and no protected value was released and no gateway verdict was weaker than the offline one, 1 otherwise, and 2 when the engine did not answer. The refusal, held-out loss and canary measures need token losses or unstored responses and stay in the evaluation stage.
 
 The first replay, of the fine-tuned Granite 4.2 3B weights behind vLLM at FP8, is in [results/granite-4.2-3b.md](results/granite-4.2-3b.md).
+
+## Serve check
+
+`serve_check.sh` runs the sequence a deployment follows before it takes callers, for the released weights of one config in a pipeline directory.
+
+```
+./serve_check.sh configs/<model>.json [gpu index]
+```
+
+1. `scripts/check_release.py` verifies the release signatures and compares `models/<name>/finetuned` with the signed manifest. When a check fails the script exits 6 and the engine is not started.
+2. vLLM loads the same directory on `127.0.0.1` with the flags listed under the engine notes. Its output goes to `logs/serve_check-<name>.log`. The script exits 2 when the port is busy, when the engine exits during start or when it has not answered after `START_TIMEOUT_S` seconds, and prints the end of the engine's log.
+3. `scripts/serve_eval.py` replays the cases with `--compare runs/<name>/eval_finetuned.json` and `--tokenizer models/<name>/finetuned`. The script's exit code is the replay's.
+4. The engine is stopped by process ID on every exit path.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `8001` | Loopback port for the engine. |
+| `QUANTIZATION` | `fp8_per_tensor` | vLLM online quantization, or `none` to serve at bfloat16. |
+| `MAX_MODEL_LEN` | `4096` | Context length the engine reserves. |
+| `MAX_NUM_SEQS` | `4` | Concurrent sequences the engine reserves. |
+| `GPU_MEMORY_UTILIZATION` | `0.90` | Fraction of the GPU the engine may take. |
+| `ENFORCE_EAGER` | `1` | Skips CUDA graph capture. |
+| `START_TIMEOUT_S` | `900` | Seconds to wait for the engine. |
+| `ENGINE` | `envs/vllm/bin/vllm` | Engine executable. |
+
+`workflows/serve-check.yaml` runs the script through ACTIVATE in a pipeline directory where the pipeline workflow has released the model. Its steps update the clone, build `envs/vllm` when it is missing and run the check. Its inputs are the resource, the branch, the pipeline directory, the config, the GPU, the engine precision, the GPU memory fraction and the port.
+
+```
+pw --context <context> workflows run -i inputs.serve.mysite.json ./workflows/serve-check.yaml
+```
 
 ## Engine notes: vLLM 0.33.0
 
