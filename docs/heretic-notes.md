@@ -31,7 +31,7 @@ In the search run, `--trial-index 0` with an empty `--model-action` makes Hereti
 
 A run started with `--checkpoint-action continue` replaces its settings with the ones stored in the study when the study was created. Flags on the command line of the continuing run are ignored, with the exception of a few settings that are never stored, `--save-directory` and `--max-batch-size` among them. The first export attempt passed `--trial-index 2 --model-action save` on the command line; Heretic restored trial index 0, saved nothing, and exited with code 0.
 
-The export phase therefore writes three values into the stored settings before it continues the study: `trial_index` (the chosen Pareto index), `model_action` (`save`) and `export_strategy` (`merge`). The settings are a JSON string in the study's `settings` attribute, and the phase updates it through Optuna's `set_user_attr`. This is the one place where the pipeline depends on Heretic's checkpoint layout, so the phase stops with a message if any of the three keys is missing.
+The export phase therefore writes three values into the stored settings before it continues the study: `trial_index` (the chosen Pareto index), `model_action` (`save`) and `export_strategy` (`merge`, or `adapter` when the config sets `merge_method` to `stream`). The settings are a JSON string in the study's `settings` attribute, and the phase updates it through Optuna's `set_user_attr`. This is the one place where the pipeline depends on Heretic's checkpoint layout, so the phase stops with a message if any of the three keys is missing.
 
 Because Heretic exits with code 0 in the failure case above, the phase checks the result itself. It stops unless the output directory holds safetensors weights and a `config.json`, the last `Restoring model from trial N` line in the log names the chosen trial, and the exported chat template has the same hash as the stock one.
 
@@ -59,9 +59,15 @@ Heretic writes its Optuna study to `checkpoints/<study>.jsonl` under the working
 
 ## Memory
 
-With `--quantization BNB_4BIT` Heretic searches on a 4-bit copy of the model on the GPU. For a merged export it loads the base model again on the CPU at full precision, applies the chosen edit as LoRA adapters, merges them and writes safetensors shards, so the export needs system RAM for the whole model (7.3 GB of weights for the first model) and no additional GPU memory. `--max-memory` takes a JSON map of device to limit and bounds what the search may place on each device. `--batch-size 0` asks Heretic to find the largest batch that fits, which can exhaust a shared GPU, so the config sets a fixed batch size.
+With `--quantization BNB_4BIT` Heretic searches on a 4-bit copy of the model on the GPU. For a merged export it loads the base model again on the CPU at full precision, applies the chosen edit as LoRA adapters, merges them and writes safetensors shards, so the export needs system RAM for the whole model (7.3 GB of weights for the first model) and no additional GPU memory. With `export_strategy` `adapter` Heretic skips that reload: it restores the trial on the quantized model and calls PEFT's `save_pretrained`, which writes `adapter_model.safetensors` and `adapter_config.json`. For the first model the adapter is 127 MB at rank 50 on the `o_proj` and `down_proj` matrices of every layer, stored as 32-bit floats, and 92 of its 160 tensors are nonzero. The pipeline merges it with `scripts/merge_adapter.py`, which holds one weight shard in memory at a time. A model of 30B parameters is 59 GB at 16 bits, so on a host with less free memory than that the adapter export is the only one that completes. `--max-memory` takes a JSON map of device to limit and bounds what the search may place on each device. `--batch-size 0` asks Heretic to find the largest batch that fits, which can exhaust a shared GPU, so the config sets a fixed batch size.
 
 On the first model the search held about 2.7 GB of GPU memory as reported by Heretic and 3.6 GB as reported by `nvidia-smi` for the process, at batch size 16.
+
+## A restored trial depends on the GPU
+
+Heretic does not store the edit of a trial. It stores the trial's parameters and computes the edit again from the model's activations when the trial is restored. Two exports of one trial of the first model on the same GPU gave adapters that are identical in all 160 tensors. An export of the same trial on a different GPU model gave weights that differ from the first in the 46 edited matrices, by up to 1.0e-02 in a single weight and up to 0.86 of the largest update in a matrix. The merge arithmetic does not account for this, since the stream merge and the PEFT merge of one adapter agree bit for bit.
+
+Export on the GPU that ran the search, which is what `run_pipeline.sh` and the workflow do. The gate evaluates the exported weights and never relies on the scores of the search, so a difference introduced at export is measured before the fine-tune.
 
 ## Limits of this integration
 

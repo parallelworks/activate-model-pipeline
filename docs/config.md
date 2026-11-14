@@ -22,6 +22,8 @@ One JSON file under `configs/` describes one model. Every stage takes the file a
 | Key | Type | Used by | Meaning |
 |---|---|---|---|
 | `load_in_4bit` | bool | eval, finetune | Load at bitsandbytes 4-bit NF4. Set to `false` when the GPU has room for full precision. |
+| `merge_method` | string | abliterate, finetune | How a LoRA adapter becomes full-precision weights. `tool` (the default) uses the merge built into Heretic and into Unsloth, each of which loads the whole base model at 16 bits in system memory. `stream` has Heretic export its edit as an adapter, and `scripts/merge_adapter.py` merges that adapter and the fine-tune adapter one weight shard at a time. Use `stream` when the full-precision weights are larger than the free system memory. |
+| `eval.batch_size` | int | eval | Prompts per generation batch, 8 when the key is absent. Lower it when a model leaves little GPU memory for activations. Every evaluation record of one model is made at one value, because the release stage requires the protocol of the base, candidate and rerun records to match. |
 | `tool_call_format` | string | eval | Parser for generated tool calls. `granite_xml` reads `<function=name>` and `<parameter=key>` blocks inside `<tool_call>`, and also accepts a JSON object there; `hermes_json` reads a JSON object inside `<tool_call>`. |
 | `chat_template_kwargs` | object | data, eval, finetune | Extra arguments for `apply_chat_template`, for example `{"enable_thinking": false}`. |
 | `system_prompt` | string | all | System message used when rendering every prompt, including the prompts Heretic scores. |

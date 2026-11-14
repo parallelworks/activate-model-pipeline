@@ -6,7 +6,9 @@
              the Pareto-optimal trials whose refusal rate is at or under the configured ceiling
   export     write the choice into the checkpoint's stored settings, continue the study so that
              Heretic restores that trial, merges it into full weights and saves safetensors,
-             then check that the restored trial is the chosen one
+             then check that the restored trial is the chosen one. With "merge_method": "stream"
+             in the config Heretic saves the adapter only and merge_adapter.py merges it into the
+             stock weights one shard at a time, for models whose full weights exceed system memory
   next       after a gate NO-GO: record the rejection, select the next smaller edit and export
              it; exits 3 when the front holds no smaller edit
   reject     after a gate NO-GO: record the rejection only
@@ -21,6 +23,7 @@ Usage: python -I scripts/04_abliterate.py configs/<model>.json [optimize|select|
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -154,7 +157,15 @@ def pareto(work):
     return rows, len(done), order
 
 
-def export_settings(stored, pareto_index):
+def merge_method(cfg):
+    """"tool" (the default): Heretic and Unsloth merge. "stream": merge_adapter.py merges shard by shard."""
+    method = cfg.get("merge_method", "tool")
+    if method not in ("tool", "stream"):
+        sys.exit(f"merge_method is '{method}'; it is 'tool' or 'stream'")
+    return method
+
+
+def export_settings(stored, pareto_index, strategy="merge"):
     """Return Heretic's stored settings with the export choices set.
 
     Heretic 2.1.0 keeps the settings of the run that created a study in the study's "settings"
@@ -166,16 +177,16 @@ def export_settings(stored, pareto_index):
     for key in ("trial_index", "model_action", "export_strategy"):
         if key not in settings:
             raise KeyError(f"Heretic's stored settings have no '{key}'; the checkpoint format has changed")
-    settings.update(trial_index=pareto_index, model_action="save", export_strategy="merge")
+    settings.update(trial_index=pareto_index, model_action="save", export_strategy=strategy)
     return settings
 
 
-def stage_export(work, pareto_index):
+def stage_export(work, pareto_index, strategy="merge"):
     study, summary = load_study(work)
     if not summary.user_attrs.get("finished"):
         sys.exit("the Heretic study is not finished; run the optimize phase to completion first")
     try:
-        settings = export_settings(json.loads(summary.user_attrs["settings"]), pareto_index)
+        settings = export_settings(json.loads(summary.user_attrs["settings"]), pareto_index, strategy)
     except KeyError as e:
         sys.exit(e.args[0])
     study.set_user_attr("settings", json.dumps(settings))
@@ -312,11 +323,25 @@ def main():
     if phase in ("export", "next", "all"):
         t1 = time.time()
         repin_for_export(cfg, work)
-        stage_export(work, chosen["pareto_index"])
-        rc = run(base_args(cfg, stock) + ["--checkpoint-action", "continue", "--save-directory", str(out)], work, log)
-        print(f"export exit {rc} after {time.time() - t1:.0f} s -> {out}")
+        stream = merge_method(cfg) == "stream"
+        saved = out.with_name(out.name + "-lora") if stream else out
+        if stream:
+            shutil.rmtree(saved, ignore_errors=True)      # an adapter from an earlier export must not be merged
+        stage_export(work, chosen["pareto_index"], "adapter" if stream else "merge")
+        rc = run(base_args(cfg, stock) + ["--checkpoint-action", "continue", "--save-directory", str(saved)], work, log)
+        print(f"export exit {rc} after {time.time() - t1:.0f} s -> {saved}")
         if rc:
             sys.exit(rc)
+        merge_record = None
+        if stream:
+            from merge_adapter import MergeError, merge
+            if not (saved / "adapter_model.safetensors").exists():
+                sys.exit(f"Heretic exited 0 but {saved} holds no adapter; see {log}")
+            try:
+                merge_record = merge(stock, saved, out)
+            except MergeError as e:
+                sys.exit(f"merge of the Heretic adapter failed: {e}")
+            print(f"merged {merge_record['matrices_merged']} matrices in {merge_record['seconds']} s -> {out}")
         weights = sorted(out.glob("*.safetensors"))
         if not weights or not (out / "config.json").exists():
             sys.exit(f"Heretic exited 0 but {out} holds no safetensors weights; see {log}")
@@ -330,7 +355,8 @@ def main():
         if same is False:
             sys.exit(f"the exported chat template differs from the stock one; see {out}")
         note(work, export_seconds=round(time.time() - t1), exported_bytes=sum(w.stat().st_size for w in weights),
-             exported_trial=chosen["trial"], chat_template_unchanged=same)
+             exported_trial=chosen["trial"], chat_template_unchanged=same,
+             merge=merge_record or {"method": "Heretic merge_and_unload on the full-precision base in system memory"})
     record = json.loads(record_path.read_text())
     record["phases"] = phases(work)
     record_path.write_text(json.dumps(record, indent=2))

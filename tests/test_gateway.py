@@ -1,10 +1,12 @@
 """Serving gateway: each control on a request and a response, with a scripted model server."""
 import copy
+import http.client
 import json
 import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -441,8 +443,18 @@ class Http(unittest.TestCase):
         self.assertEqual(self.request("GET", "/v1/unknown")[0], 404)
         self.assertEqual(self.request("GET", "/v1/models")[1]["data"][0]["id"], "test-model")
         self.assertEqual(self.request("GET", "/healthz", token="")[1], {"ok": True})
-        big = {"messages": [{"role": "user", "content": "x" * (gw.DEFAULTS["max_request_bytes"] + 1)}]}
-        self.assertEqual(self.request("POST", "/v1/chat/completions", big)[0], 413)
+
+    def test_an_oversize_request_is_refused_from_its_headers(self):
+        # The gateway answers from the Content-Length header and closes without reading the body,
+        # so the test sends the headers alone; a client still writing a large body can see a reset.
+        conn = http.client.HTTPConnection(urllib.parse.urlsplit(self.url).netloc, timeout=10)
+        self.addCleanup(conn.close)
+        conn.putrequest("POST", "/v1/chat/completions")
+        conn.putheader("Authorization", "Bearer caller-token")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(gw.DEFAULTS["max_request_bytes"] + 1))
+        conn.endheaders()
+        self.assertEqual(conn.getresponse().status, 413)
 
 
 if __name__ == "__main__":

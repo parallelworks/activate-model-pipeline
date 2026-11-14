@@ -81,6 +81,15 @@ class ExportSettings(unittest.TestCase):
         self.assertEqual((out["model"], out["n_trials"]), ("models/x/stock", 40))
         self.assertEqual(self.STORED["trial_index"], 0)
 
+    def test_the_adapter_strategy_is_stored_for_a_stream_merge(self):
+        out = abl.export_settings(self.STORED, 3, "adapter")
+        self.assertEqual((out["trial_index"], out["model_action"], out["export_strategy"]), (3, "save", "adapter"))
+
+    def test_merge_method_defaults_to_the_tool_and_rejects_other_values(self):
+        self.assertEqual((abl.merge_method({}), abl.merge_method({"merge_method": "stream"})), ("tool", "stream"))
+        with self.assertRaises(SystemExit):
+            abl.merge_method({"merge_method": "streaming"})
+
     def test_a_changed_checkpoint_format_is_reported(self):
         stored = {k: v for k, v in self.STORED.items() if k != "model_action"}
         with self.assertRaises(KeyError):

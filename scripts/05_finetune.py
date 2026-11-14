@@ -2,7 +2,9 @@
 """Stage 5, fine-tuning. QLoRA with Unsloth on the weights the gate cleared.
 
 Training text is rendered with the model's own chat template, tool calls included, and the loss
-is taken on assistant turns only. Saves the LoRA adapter and a merged full-precision copy.
+is taken on assistant turns only. Saves the LoRA adapter and a merged full-precision copy. With
+"merge_method": "stream" in the config the merged copy is written by merge_adapter.py one shard at
+a time, for models whose full weights exceed system memory.
 
 Without --base the stage reads runs/<name>/gate.json and uses the weights named there
 (finetune_base), and it stops when the gate has cleared none.
@@ -95,11 +97,30 @@ def main():
     train_seconds = time.time() - t0
     peak = torch.cuda.max_memory_allocated() / 1e9
 
+    loss_curve = [{"step": h["step"], "loss": round(h["loss"], 4)} for h in trainer.state.log_history if "loss" in h]
     model.save_pretrained(str(lora_dir))
     tok.save_pretrained(str(lora_dir))
-    merged = None
-    if not a.skip_merge:
+    merged, merge_record = None, None
+    method = cfg.get("merge_method", "tool")
+    if method not in ("tool", "stream"):
+        sys.exit(f"merge_method is '{method}'; it is 'tool' or 'stream'")
+    if not a.skip_merge and method == "stream":
+        from merge_adapter import MergeError, merge
+        generation_config = model.generation_config
+        del trainer, model
+        torch.cuda.empty_cache()
+        try:
+            merge_record = merge(base, lora_dir, merged_dir)
+        except MergeError as e:
+            sys.exit(f"merge of the fine-tune adapter failed: {e}")
+        # The tool merge writes the tokenizer and the generation settings the fine-tune ran with,
+        # so this path writes the same two over the copies taken from the base.
+        tok.save_pretrained(str(merged_dir))
+        generation_config.save_pretrained(str(merged_dir))
+        merged = repo_path(merged_dir, ROOT)
+    elif not a.skip_merge:
         model.save_pretrained_merged(str(merged_dir), tok, save_method="merged_16bit")
+        merge_record = {"method": "Unsloth save_pretrained_merged, merged_16bit"}
         merged = repo_path(merged_dir, ROOT)
 
     record = {
@@ -109,9 +130,10 @@ def main():
         "rows_by_source": by_source,
         "skipped_over_length": skipped, "steps": result.global_step,
         "final_train_loss": round(result.training_loss, 4),
-        "loss_curve": [{"step": h["step"], "loss": round(h["loss"], 4)} for h in trainer.state.log_history if "loss" in h],
+        "loss_curve": loss_curve,
         "train_seconds": round(train_seconds, 1), "peak_gpu_memory_gb": round(peak, 2),
-        "adapter": repo_path(lora_dir, ROOT), "merged": merged, "total_seconds": round(time.time() - t0, 1),
+        "adapter": repo_path(lora_dir, ROOT), "merged": merged, "merge": merge_record,
+        "total_seconds": round(time.time() - t0, 1),
     }
     (ROOT / "runs" / name / f"finetune{a.tag}.json").write_text(json.dumps(record, indent=2))
     print(json.dumps({k: v for k, v in record.items() if k != "loss_curve"}, indent=2))

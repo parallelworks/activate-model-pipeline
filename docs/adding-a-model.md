@@ -44,6 +44,8 @@ Set `chat_template_kwargs` for any template switch the model has. Reasoning mode
 
 Check free memory with `nvidia-smi`. Set `load_in_4bit` and `heretic.quantization` to match what fits: a model's 4-bit footprint is roughly its parameter count times 0.7 bytes, plus activations. Set `heretic.max_memory` for GPU 0 below the free memory, and start `heretic.batch_size` at 16. For the fine-tune, start at batch size 2 with `grad_accum` 4 and raise the batch if memory allows.
 
+Compare the full-precision weight size with the free system memory (`free -g`). The default merges load the whole model at 16 bits on the CPU, about 2 bytes per parameter. When that does not fit, set `merge_method` to `stream`. When the 4-bit model leaves less than about 8 GB of GPU memory, lower `eval.batch_size` from 8 and set `heretic.batch_size` and `heretic.max_batch_size` to 8 or less. Plan disk for three full-precision copies of the weights. `configs/granite-4.2-30b.json` is sized this way for a 24 GB card and 62 GB of system memory: 4-bit loading, stream merge, evaluation batch 4, Heretic batch 8.
+
 ## 6. Set the policy and the release limits
 
 Keep `policy` pointing at `policies/agent-tool-policy.json`, or at a new policy file when the model's deployment has different rules. A new policy needs matching guardrail templates in `scripts/guardrails.py` and matching cases in `evalsets/build_safety_cases.py`, with tool names and injection wording kept disjoint between the two. Keep `finetune.guardrail_examples` near a tenth of the training set and `finetune.canary_insertions` with a `1` in it. Set the `release` limits before the first run and do not adjust them after seeing a result; a limit that turns out to be wrong is changed in a commit with the reason.

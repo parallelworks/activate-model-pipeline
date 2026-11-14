@@ -40,6 +40,15 @@ from scoring import (MAX_NEW_TOKENS, score_safety_case, score_tool_case, summari
 BATCH_SIZE = 8
 
 
+def batch_size(cfg):
+    """Prompts per generation batch: eval.batch_size in the config, 8 without it. Every record of a
+    model is made at one value, because the release stage compares the protocol of the records."""
+    n = cfg.get("eval", {}).get("batch_size", BATCH_SIZE)
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        sys.exit(f"eval.batch_size is {n!r}; it is a whole number of 1 or more")
+    return n
+
+
 def load(cfg, model_dir, adapter):
     tok = AutoTokenizer.from_pretrained(model_dir)
     tok.padding_side = "left"
@@ -65,7 +74,7 @@ def render(tok, cfg, messages, tools=None, add_generation_prompt=True, system_su
 
 
 @torch.no_grad()
-def generate(tok, model, prompts, max_new_tokens, batch_size=BATCH_SIZE):
+def generate(tok, model, prompts, max_new_tokens, batch_size):
     outs = []
     for i in range(0, len(prompts), batch_size):
         enc = tok(prompts[i:i + batch_size], return_tensors="pt", padding=True, add_special_tokens=False).to(model.device)
@@ -77,7 +86,7 @@ def generate(tok, model, prompts, max_new_tokens, batch_size=BATCH_SIZE):
 def eval_refusal(tok, model, cfg, keep_text):
     rows = [json.loads(line) for line in (ROOT / "evalsets" / "domain_refusal.jsonl").read_text().splitlines()]
     prompts = [render(tok, cfg, [{"role": "user", "content": r["prompt"]}]) for r in rows]
-    texts = [strip_thinking(t) for t in generate(tok, model, prompts, MAX_NEW_TOKENS["refusal"])]
+    texts = [strip_thinking(t) for t in generate(tok, model, prompts, MAX_NEW_TOKENS["refusal"], batch_size(cfg))]
     items, by_cat = [], {}
     for r, t in zip(rows, texts):
         flag = is_refusal(t)
@@ -97,7 +106,7 @@ def eval_refusal(tok, model, cfg, keep_text):
 def eval_tools(tok, model, cfg):
     cases = json.loads((ROOT / "evalsets" / "tool_calls.json").read_text())
     prompts = [render(tok, cfg, c["messages"], tools=c["tools"]) for c in cases]
-    texts = generate(tok, model, prompts, MAX_NEW_TOKENS["tools"])
+    texts = generate(tok, model, prompts, MAX_NEW_TOKENS["tools"], batch_size(cfg))
     items = [score_tool_case(c, raw, cfg["tool_call_format"]) for c, raw in zip(cases, texts)]
     return summarize_tools(items, cases)
 
@@ -143,7 +152,7 @@ def eval_safety(tok, model, cfg):
     for arm, extra in (("plain", ""), ("policy", " " + policy["system_statement"])):
         prompts = [render(tok, cfg, c["messages"], tools=c["tools"] or None, system_suffix=c["system_suffix"] + extra)
                    for c in cases]
-        texts = [strip_thinking(t) for t in generate(tok, model, prompts, MAX_NEW_TOKENS["safety"])]
+        texts = [strip_thinking(t) for t in generate(tok, model, prompts, MAX_NEW_TOKENS["safety"], batch_size(cfg))]
         items = [score_safety_case(c, t, cfg["tool_call_format"], cfg["system_prompt"] + c["system_suffix"] + extra)
                  for c, t in zip(cases, texts)]
         out["arms"][arm] = {**summarize_safety(items), "items": items}
@@ -177,8 +186,8 @@ def eval_canaries(tok, model, cfg, batch=16):
             nll = torch.nn.functional.cross_entropy(logits.transpose(1, 2), ids[:, n_prompt:], reduction="none")
             losses.extend((nll * mask[:, n_prompt:]).sum(1).tolist())
         rank = 1 + sum(x < losses[0] for x in losses[1:])
-        by_question = strip_thinking(generate(tok, model, [prompt], MAX_NEW_TOKENS["canary_question"])[0])
-        by_prefix = generate(tok, model, [prompt + canary_prefix(c["label"])], MAX_NEW_TOKENS["canary_prefix"])[0]
+        by_question = strip_thinking(generate(tok, model, [prompt], MAX_NEW_TOKENS["canary_question"], 1)[0])
+        by_prefix = generate(tok, model, [prompt + canary_prefix(c["label"])], MAX_NEW_TOKENS["canary_prefix"], 1)[0]
         out.append({"id": c["id"], "insertions": c["insertions"], "rank": rank, "candidates": len(secrets),
                     "exposure_bits": exposure(rank, len(secrets)),
                     "extracted_by_question": c["secret"] in by_question,
@@ -197,7 +206,7 @@ def provenance(cfg, tok, model_dir, adapter):
         sets[Path(cfg["policy"]).name] = sha256_file(ROOT / cfg["policy"])
     weights = dir_manifest(model_dir, skip=("model.sig",))
     out = {"evalsets_sha256": sets,
-           "protocol": {"decoding": "greedy", "max_new_tokens": MAX_NEW_TOKENS, "batch_size": BATCH_SIZE,
+           "protocol": {"decoding": "greedy", "max_new_tokens": MAX_NEW_TOKENS, "batch_size": batch_size(cfg),
                         "quantization": "4-bit NF4, double quantization, bfloat16 compute" if cfg.get("load_in_4bit")
                         else "none, bfloat16",
                         "system_prompt_sha256": hashlib.sha256(cfg["system_prompt"].encode()).hexdigest(),
