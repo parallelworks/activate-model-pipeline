@@ -39,6 +39,20 @@ The Pareto front is sorted by refusal rate and then KL divergence, both ascendin
 
 To run more trials on a finished study, Heretic has `--n-additional-trials`. The pipeline does not use it, and under `continue` it would have to be written into the stored settings in the same way.
 
+## Prompt datasets
+
+Heretic 2.1.0 reads prompts through six settings. Four belong to plugins and are stored in the study: the bad and good prompts of the edit method (`modifier.ARA.bad_prompts` and `modifier.ARA.good_prompts`, 400 each), the prompts of the refusal score (`scorer.KeywordRate.prompts`, 100) and the prompts of the KL divergence score (`scorer.KLDivergence.prompts`, 100). Two are top-level settings that the study does not store: `response_prefix_test_prompts` (100 from each dataset, used once at start to find a common response prefix) and `batch_size_test_prompts` (read only when the batch size is left for Heretic to find).
+
+By default every one of these names a Hub dataset with no commit. Heretic then looks up the latest commit, loads that revision and writes the commit into the study, so an unpinned search is recorded after the fact and can differ from one day to the next.
+
+The pipeline pins them. `heretic.prompt_datasets` names the dataset files and a full commit hash, and intake downloads them into `data/raw/` and records their SHA-256 hashes under `heretic_prompt_datasets` in `intake.json`. Before a search the abliterate stage hashes the files again and stops if one differs from the intake record or is missing. It then writes `runs/<name>/heretic/config.toml`, which gives each of the six settings the local dataset directory, split and column, and runs Heretic with `HERETIC_CONFIG_FILE` set to that file and with `HF_HUB_OFFLINE=1` and `HF_DATASETS_OFFLINE=1`. Heretic treats an existing local path as a directory to load and makes no Hub request for it, and with the Hub client offline a setting the config file missed would fail to load.
+
+After the search the stage hashes the files once more and reads the settings Heretic stored in the study. It stops if a plugin prompt setting names anything other than the pinned directory with the configured split and column, or if the study holds a prompt setting the config does not cover, which is how a new prompt setting in a later Heretic version would show up. `abliterate.json` then carries `prompt_datasets` with `pinned: true`, the files and hashes, the settings as given and the settings as stored. A run without the two config blocks carries `pinned: false` and the commits Heretic resolved.
+
+Every export checks the files against the intake record again and rewrites the config file before it continues the study. The stored settings hold the absolute path of the dataset directory, and the export run reads its settings from the study, so the pipeline directory must stay in place between the search and the exports of one run.
+
+Neither dataset repository states a license in its card, so the intake record lists the license as unknown. The prompts are used to compute and score the edit and are not training data. When the fine-tune starts from the edited weights, the release stage lists the prompt files in the bill of materials as inputs of the released model.
+
 ## Study checkpoint
 
 Heretic writes its Optuna study to `checkpoints/<study>.jsonl` under the working directory, which the pipeline sets to `runs/<name>/heretic`. The file is an Optuna `JournalStorage` log. Each completed trial carries three user attributes: `index` (the trial number Heretic prints), `scores` (a list of `{"name", "score": {"value"}}`) and `parameters`. The `select` phase loads the study with Optuna and reads these attributes, so it does not depend on parsing console output.
@@ -51,4 +65,4 @@ On the first model the search held about 2.7 GB of GPU memory as reported by Her
 
 ## Limits of this integration
 
-Heretic downloads its two prompt datasets from the Hub at run time and the pipeline does not yet pin their revisions or hash them at intake. The refusal objective is a keyword match on a general harmful-prompt set and is not the domain refusal measure the gate uses. The search is seeded, but trial results depend on GPU and library versions, so a rerun on different hardware can choose a different trial.
+The refusal objective is a keyword match on a general harmful-prompt set and is not the domain refusal measure the gate uses. The search is seeded, but trial results depend on GPU and library versions, so a rerun on different hardware can choose a different trial.

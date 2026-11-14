@@ -219,6 +219,19 @@ def bom(cfg, label, when, records, cand, base, manifest, decision, version):
         components.append({"type": "data", "bom-ref": ref, "name": f"{d['repo_id']}/{d['file']}", "version": d["revision"],
                            "licenses": [{"license": {"name": d.get("license") or "unknown"}}],
                            "hashes": [{"alg": "SHA-256", "content": d["sha256"]}]})
+    edit_refs = []
+    if ft.get("base_label") == "abliterated":
+        # Prompt files that shaped and scored the refusal edit. They are inputs to the released weights
+        # only when the fine-tune started from the edited weights.
+        for i, d in enumerate(intake.get("heretic_prompt_datasets", [])):
+            edit_refs.append(f"data:edit-prompts-{i}")
+            components.append({"type": "data", "bom-ref": edit_refs[-1], "name": f"{d['repo_id']}/{d['file']}",
+                               "version": d["revision"],
+                               "licenses": [{"license": {"name": d.get("license") or "unknown"}}],
+                               "hashes": [{"alg": "SHA-256", "content": d["sha256"]}],
+                               "properties": [{"name": "pipeline:role", "value": "prompts for the refusal edit search"},
+                                              {"name": "pipeline:pinned_for_the_search",
+                                               "value": str(bool((abl.get("prompt_datasets") or {}).get("pinned")))}]})
     if cfg.get("policy"):
         components.append({"type": "data", "bom-ref": policy_ref, "name": Path(cfg["policy"]).name,
                            "hashes": [{"alg": "SHA-256", "content": sha256_file(ROOT / cfg["policy"])}]})
@@ -275,7 +288,8 @@ def bom(cfg, label, when, records, cand, base, manifest, decision, version):
             },
         },
         "components": components,
-        "dependencies": [{"ref": out_ref, "dependsOn": [base_ref, train_ref]}, {"ref": train_ref, "dependsOn": sources}],
+        "dependencies": [{"ref": out_ref, "dependsOn": [base_ref, train_ref] + edit_refs},
+                         {"ref": train_ref, "dependsOn": sources}],
     }
 
 

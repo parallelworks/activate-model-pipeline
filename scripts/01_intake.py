@@ -202,12 +202,18 @@ def main():
     for key, d in cfg.get("datasets", {}).items():
         datasets += dataset_files(api, key, d)
 
+    # Prompt datasets for the Heretic search. They shape and score the edit and are not training data.
+    prompt_sets = []
+    for key, d in cfg.get("heretic", {}).get("prompt_datasets", {}).items():
+        prompt_sets += dataset_files(api, f"heretic_prompts_{key}", d)
+
     record = {
         "stage": "intake",
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         **model,
         **({"guard": guard} if guard else {}),
         "datasets": datasets,
+        **({"heretic_prompt_datasets": prompt_sets} if prompt_sets else {}),
         "problems": problems,
         "decision": "ACCEPT" if not problems else "REVIEW",
     }

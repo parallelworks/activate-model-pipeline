@@ -11,17 +11,28 @@
              it; exits 3 when the front holds no smaller edit
   reject     after a gate NO-GO: record the rejection only
 
+When the config pins Heretic's prompt datasets (heretic.prompt_datasets and heretic.prompts), the
+optimize phase checks the files against the intake record, hands Heretic the local directories
+through a config file and runs it with the Hub client offline. After the search it reads the prompt
+settings Heretic stored in the study and stops if they are not the pinned ones. See heretic_prompts.py.
+
 Usage: python -I scripts/04_abliterate.py configs/<model>.json [optimize|select|export|next|reject|all]
 """
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+from common import repo_path, sha256_file  # noqa: E402
+from heretic_prompts import config_problems, file_problems, resolved, stored_problems, stored_specs, toml_text  # noqa: E402
+
 HERETIC = ROOT / "envs" / "heretic" / "bin" / "heretic"
+OFFLINE = {"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1"}
 
 
 def paths(cfg):
@@ -43,11 +54,75 @@ def base_args(cfg, stock):
 
 
 def run(args, work, log):
+    """Run Heretic in the working directory. With a pinned prompt config there, the Hub client is offline."""
+    env = {**os.environ, "COLUMNS": "200", "NO_COLOR": "1"}
+    env.pop("HERETIC_CONFIG_FILE", None)
+    if (work / "config.toml").exists():
+        env.update(OFFLINE, HERETIC_CONFIG_FILE=str(work / "config.toml"))
     with open(log, "a") as f:
         f.write(f"\n$ {' '.join(args)}\n")
         f.flush()
-        return subprocess.run(args, cwd=work, stdout=f, stderr=subprocess.STDOUT,
-                              env={**__import__("os").environ, "COLUMNS": "200", "NO_COLOR": "1"}).returncode
+        return subprocess.run(args, cwd=work, stdout=f, stderr=subprocess.STDOUT, env=env).returncode
+
+
+def pin_prompts(cfg, work):
+    """Before a search: write the prompt config file for Heretic, or remove a stale one.
+
+    Returns the resolved prompt settings, or None when the config does not pin the prompt datasets."""
+    h = cfg["heretic"]
+    toml = work / "config.toml"
+    toml.unlink(missing_ok=True)
+    problems = config_problems(h)
+    if problems:
+        sys.exit("heretic prompt settings: " + "; ".join(problems))
+    if not h.get("prompts"):
+        return None
+    intake_path = work.parent / "intake.json"
+    intake = json.loads(intake_path.read_text()) if intake_path.exists() else {}
+    problems = file_problems(h, intake, ROOT, sha256_file)
+    if problems:
+        sys.exit("heretic prompt datasets: " + "; ".join(problems))
+    specs = resolved(h, ROOT)
+    toml.write_text(toml_text(specs))
+    return specs
+
+
+def prompt_record(cfg, work, specs):
+    """After a search: what the study says Heretic read its prompts from. Stops on a pinned run that
+    used anything else."""
+    _, summary = load_study(work)
+    stored = stored_specs(json.loads(summary.user_attrs["settings"]))
+    for s in stored.values():
+        s["dataset"] = repo_path(s["dataset"], ROOT) if Path(s["dataset"]).is_absolute() else s["dataset"]
+    if specs is None:
+        return {"pinned": False, "note": "Heretic loaded its prompt datasets from the Hub at the commits it stored",
+                "stored_in_study": stored}
+    relative = {k: [{**s, "dataset": repo_path(s["dataset"], ROOT)} for s in v] if isinstance(v, list)
+                else {**v, "dataset": repo_path(v["dataset"], ROOT)} for k, v in specs.items()}
+    problems = stored_problems(stored, relative)
+    if problems:
+        sys.exit("the search did not use the pinned prompt datasets: " + "; ".join(problems))
+    h = cfg["heretic"]
+    intake = json.loads((work.parent / "intake.json").read_text())
+    problems = file_problems(h, intake, ROOT, sha256_file)
+    if problems:
+        sys.exit("heretic prompt datasets changed during the search: " + "; ".join(problems))
+    wanted = {(d["repo_id"], d["revision"], fn) for d in h["prompt_datasets"].values() for fn in d["files"]}
+    files = [{k: r[k] for k in ("repo_id", "revision", "file", "sha256")} for r in intake["heretic_prompt_datasets"]
+             if (r["repo_id"], r["revision"], r["file"]) in wanted]
+    return {"pinned": True, "hub_client": "offline during the search and the exports",
+            "files_hashed": "before and after the search", "files": files,
+            "settings": relative, "stored_in_study": stored}
+
+
+def repin_for_export(cfg, work):
+    """An export continues the study and Heretic reads its prompts again. Give it the source the
+    search had: the pinned files, checked against the intake record again, or the Hub."""
+    if (note(work).get("prompt_datasets") or {}).get("pinned"):
+        if pin_prompts(cfg, work) is None:
+            sys.exit("the search read pinned prompt datasets and the config no longer names them")
+    else:
+        (work / "config.toml").unlink(missing_ok=True)
 
 
 def load_study(work):
@@ -146,7 +221,8 @@ def select(cfg, work):
               "selection_rule": "lowest KL divergence among Pareto trials at or under the refusal ceiling; "
                                 "after a gate rejection, only trials with a lower KL divergence than the rejected one",
               "gate_rejections": attempts, "chosen": chosen, "no_smaller_edit_left": chosen is None,
-              "pareto_front": rows, "phases": note(work)}
+              "prompt_datasets": note(work).get("prompt_datasets"),
+              "pareto_front": rows, "phases": phases(work)}
     path = work.parent / "abliterate.json"
     if chosen is None and path.exists():
         # keep the last exported trial in the record; the weights directory still holds it
@@ -200,6 +276,11 @@ def note(work, **values):
     return data
 
 
+def phases(work):
+    """The phase notes for the record, without the prompt dataset entry the record carries at its top level."""
+    return {k: v for k, v in note(work).items() if k != "prompt_datasets"}
+
+
 def main():
     cfg = json.loads(Path(sys.argv[1]).read_text())
     phase = sys.argv[2] if len(sys.argv) > 2 else "all"
@@ -210,6 +291,7 @@ def main():
     log.parent.mkdir(parents=True, exist_ok=True)
     record_path = work.parent / "abliterate.json"
     if phase in ("optimize", "all"):
+        specs = pin_prompts(cfg, work)                    # stops here, before anything is voided, on a bad prompt file
         (work / "phases.json").unlink(missing_ok=True)   # a new search voids earlier exports and rejections
         t0 = time.time()
         rc = run(base_args(cfg, stock) + ["--checkpoint-action", "restart", "--trial-index", "0",
@@ -217,18 +299,19 @@ def main():
         print(f"optimize exit {rc} after {time.time() - t0:.0f} s")
         if rc:
             sys.exit(rc)
-        note(work, optimize_seconds=round(time.time() - t0))
+        note(work, optimize_seconds=round(time.time() - t0), prompt_datasets=prompt_record(cfg, work, specs))
     if phase in ("next", "reject"):
         reject_current(work)
     if phase == "reject":
         record = json.loads(record_path.read_text())
-        record.update(gate_rejections=note(work)["gate_rejections"], phases=note(work))
+        record.update(gate_rejections=note(work)["gate_rejections"], phases=phases(work))
         record_path.write_text(json.dumps(record, indent=2))
         print(f"recorded the gate's NO-GO on trial {note(work)['exported_trial']}")
         return
     chosen = select(cfg, work)
     if phase in ("export", "next", "all"):
         t1 = time.time()
+        repin_for_export(cfg, work)
         stage_export(work, chosen["pareto_index"])
         rc = run(base_args(cfg, stock) + ["--checkpoint-action", "continue", "--save-directory", str(out)], work, log)
         print(f"export exit {rc} after {time.time() - t1:.0f} s -> {out}")
@@ -249,7 +332,7 @@ def main():
         note(work, export_seconds=round(time.time() - t1), exported_bytes=sum(w.stat().st_size for w in weights),
              exported_trial=chosen["trial"], chat_template_unchanged=same)
     record = json.loads(record_path.read_text())
-    record["phases"] = note(work)
+    record["phases"] = phases(work)
     record_path.write_text(json.dumps(record, indent=2))
 
 

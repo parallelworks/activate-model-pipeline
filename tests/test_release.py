@@ -216,6 +216,22 @@ class BillOfMaterials(unittest.TestCase):
 
         check = bom_schema.bom_check(doc)
         self.assertTrue(check["valid"])
+
+        # Heretic's prompt files are components only when the released weights come from the edited base.
+        records["intake.json"]["heretic_prompt_datasets"] = [
+            {"repo_id": "org/harmful", "revision": "e" * 40, "license": None, "file": "data/train.parquet", "sha256": "8" * 64}]
+        args = (cfg, "finetuned", "2026-01-01T00:00:00Z", records, record(), record(), manifest, "ACCEPT",
+                {"commit": "c" * 40, "uncommitted_changes": False})
+        self.assertFalse([c for c in release.bom(*args)["components"] if c["bom-ref"].startswith("data:edit-prompts")])
+        records["finetune.json"]["base_label"] = "abliterated"
+        records["gate.json"] = {"trial": 16}
+        records["abliterate.json"] = {"tool": "heretic-llm 2.1.0", "prompt_datasets": {"pinned": True}}
+        doc = release.bom(*args)
+        prompts = [c for c in doc["components"] if c["bom-ref"].startswith("data:edit-prompts")]
+        self.assertEqual([(c["name"], c["version"]) for c in prompts], [("org/harmful/data/train.parquet", "e" * 40)])
+        self.assertEqual({p["name"]: p["value"] for p in prompts[0]["properties"]}["pipeline:pinned_for_the_search"], "True")
+        self.assertIn("data:edit-prompts-0", doc["dependencies"][0]["dependsOn"])
+        self.assertEqual(bom_schema.bom_errors(doc), [])
         broken = copy.deepcopy(doc)
         broken["components"][0]["type"] = "weights"          # outside the schema's component types
         broken["unknown_field"] = 1

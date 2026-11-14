@@ -6,6 +6,8 @@ A new model needs a config file and, if its tool-call syntax is new, a parser br
 
 Copy `configs/granite-4.2-3b.json` to `configs/<name>.json`. Set `name`, `repo_id` and `revision`. The revision is the full commit hash shown on the repository's commit history on the Hub. Confirm the owner is in `approved_publishers` or add it after review. Check the license on the model card; the intake record stores it but does not judge it.
 
+The `heretic.prompt_datasets` and `heretic.prompts` blocks carry over unchanged from the first config. They pin the prompts the refusal edit is computed and scored on, and they change only when a different prompt set is wanted or when a new Heretic version adds a prompt setting, which the abliterate stage reports as a setting the config does not cover.
+
 ## 2. Check for a publisher signature
 
 If the repository has a `model.sig` file, find the signer identity and identity provider in the publisher's documentation and set the `signature` block. If the documentation does not state them, the identity can be read from the certificate in the bundle, and the config should be treated as unconfirmed until the publisher confirms it. Remove the `signature` block for a publisher that does not sign. The intake record then shows `signature_verified: false` and `signature: null`, and the file hashes are the only integrity evidence.

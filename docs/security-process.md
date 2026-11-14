@@ -22,6 +22,7 @@ Four rules shape the stages.
 | Keep repository code out of the weights directory | intake (quarantine directory) | implemented |
 | Scan downloaded files with two independent scanners | intake | planned |
 | Pin and hash the training datasets | intake, data | implemented |
+| Pin and hash the prompt datasets that shape and score the refusal edit, run the search with the Hub client offline, and confirm from the study which files it read | intake, abliterate (`scripts/heretic_prompts.py`) | implemented |
 | Measure the base before changing it | baseline | implemented |
 | Leave the base unedited when its refusal rate on the target prompts is already within the limit | abliterate and gate (`gate.skip_edit_when_stock_within_limit`), gate fallback | implemented |
 | Treat a refusal edit as a measured change and stop when tool calling is lost | abliterate, gate | implemented |

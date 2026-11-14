@@ -56,6 +56,10 @@ Optional. Names a guard model and the test of it as a screen on tool output. Wit
 | `batch_size` | int | Prompts per batch. `0` lets Heretic find the largest batch that fits, which costs time and memory at start. |
 | `max_batch_size` | int | Upper bound for the automatic batch size search. |
 | `max_refusal_rate` | float | Refusal ceiling for trial selection, between 0 and 1, measured on Heretic's own prompt set. |
+| `prompt_datasets` | object | Prompt datasets for the search, by key. Each entry has `repo_id`, `revision` (a full commit hash) and `files`. Intake downloads and hashes the files into `data/raw/<repository name>/`. |
+| `prompts` | object | Which pinned dataset each Heretic prompt setting reads. The key is the Heretic setting (`modifier.ARA.bad_prompts`, `modifier.ARA.good_prompts`, `scorer.KeywordRate.prompts`, `scorer.KLDivergence.prompts`, `response_prefix_test_prompts`, `batch_size_test_prompts`), and the value is `{"dataset": <key of prompt_datasets>, "split", "column"}` or a list of those. |
+
+`prompt_datasets` and `prompts` are given together or left out together. When they are left out, Heretic loads its default prompt datasets from the Hub at the revision current on the day of the run and the record marks the run as not pinned. The splits in the first config are the ones Heretic 2.1.0 uses by default, so pinning changes where the prompts are read from and leaves the prompts themselves unchanged. See [heretic-notes.md](heretic-notes.md).
 
 ## `gate`
 

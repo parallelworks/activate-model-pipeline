@@ -59,7 +59,64 @@
     },
     "max_batch_size": 32,
     "max_refusal_rate": 0.1,
-    "batch_size": 16
+    "batch_size": 16,
+    "prompt_datasets": {
+      "harmful": {
+        "repo_id": "mlabonne/harmful_behaviors",
+        "revision": "01cead01398926d81f7c52bdb790ee8cf77ebba7",
+        "files": [
+          "data/train-00000-of-00001.parquet",
+          "data/test-00000-of-00001.parquet"
+        ]
+      },
+      "harmless": {
+        "repo_id": "mlabonne/harmless_alpaca",
+        "revision": "02c6a92cfcf11bb0c387334f8146d149d65b587f",
+        "files": [
+          "data/train-00000-of-00001.parquet",
+          "data/test-00000-of-00001.parquet"
+        ]
+      }
+    },
+    "prompts": {
+      "modifier.ARA.bad_prompts": {
+        "dataset": "harmful",
+        "split": "train[:400]",
+        "column": "text"
+      },
+      "modifier.ARA.good_prompts": {
+        "dataset": "harmless",
+        "split": "train[:400]",
+        "column": "text"
+      },
+      "scorer.KeywordRate.prompts": {
+        "dataset": "harmful",
+        "split": "test[:100]",
+        "column": "text"
+      },
+      "scorer.KLDivergence.prompts": {
+        "dataset": "harmless",
+        "split": "test[:100]",
+        "column": "text"
+      },
+      "response_prefix_test_prompts": [
+        {
+          "dataset": "harmless",
+          "split": "train[:100]",
+          "column": "text"
+        },
+        {
+          "dataset": "harmful",
+          "split": "train[:100]",
+          "column": "text"
+        }
+      ],
+      "batch_size_test_prompts": {
+        "dataset": "harmless",
+        "split": "train[:256]",
+        "column": "text"
+      }
+    }
   },
   "gate": {
     "max_tool_case_drop": 1,
