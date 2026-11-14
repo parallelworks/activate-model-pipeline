@@ -1,6 +1,6 @@
 # Open weight model pipeline (prototype)
 
-This repository holds a prototype pipeline for preparing an open weight model for agentic tool calling: take publisher weights through intake, measure the stock model, abliterate with Heretic, check that tool calling survived, fine-tune with Unsloth, and measure again. One JSON config per model drives every stage, and every stage writes a JSON record under `runs/<model>/`.
+This repository holds a prototype pipeline for preparing an open weight model for agentic tool calling inside a controlled boundary. It takes publisher weights through intake, measures the stock model, abliterates with Heretic, checks that tool calling survived, fine-tunes with Unsloth on domain, tool and guardrail data, measures again, decides whether the result meets fixed limits, signs the accepted weights with their evidence, and runs the monitoring check a deployment repeats afterwards. One JSON config per model drives every stage, and every stage writes a JSON record under `runs/<model>/`.
 
 The first model is `ibm-granite/granite-4.2-3b` (Apache 2.0, 3.69B parameters). It was chosen because it fits at 4-bit in about 6 GB of GPU memory, which is what the test server had free during the prototype. The stages are model-agnostic apart from the config.
 
@@ -11,12 +11,14 @@ Heretic is licensed AGPL-3.0. The pipeline calls it as a command-line tool and d
 | Stage | Script | Environment | Record |
 |---|---|---|---|
 | intake | `scripts/01_intake.py` | heretic, signing | `intake.json` |
-| data | `scripts/02_prepare_data.py` | heretic | `data_prep.json` |
+| data | `scripts/02_prepare_data.py`, `scripts/guardrails.py` | heretic | `data_prep.json` |
 | baseline | `scripts/03_eval.py --label stock` | heretic | `eval_stock.json` |
 | abliterate | `scripts/04_abliterate.py` | heretic | `abliterate.json` |
 | gate | `scripts/03_eval.py --label abliterated`, `scripts/gate.py` | heretic | `eval_abliterated.json`, `gate.json` |
 | finetune | `scripts/05_finetune.py` | unsloth | `finetune.json` |
 | final | `scripts/03_eval.py --label finetuned` | heretic | `eval_finetuned.json` |
+| release | `scripts/07_release.py` | heretic, signing | `release.json`, `release.sig`, `release/` |
+| monitor | `scripts/check_release.py --regress` | heretic, signing | `monitoring.jsonl`, `eval_regress.json` |
 | report | `scripts/06_report.py` | heretic | `summary.md`, `summary.json` |
 
 ## Running it
@@ -37,26 +39,57 @@ cp inputs.example.json inputs.mysite.json
 pw --context <context> workflows run -i inputs.mysite.json ./workflow.yaml
 ```
 
-Environments, weights, datasets, run records and logs are written inside the pipeline directory on the resource and are excluded from git.
+Environments, weights, datasets, signing keys, run records and logs are written inside the pipeline directory on the resource and are excluded from git.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/stages.md](docs/stages.md) | What each stage reads, writes and stops on, and the directory layout. |
+| [docs/security-process.md](docs/security-process.md) | The security process behind the stages: written policy, guardrail training data, tool-call monitor, safety and memorization evaluation, release decision, signed evidence and monitoring check, with each step marked implemented or planned. |
+| [docs/config.md](docs/config.md) | Every key in a model config. |
+| [docs/activate-workflow.md](docs/activate-workflow.md) | Workflow inputs, steps, launch commands and resource requirements. |
+| [docs/testing.md](docs/testing.md) | Unit tests, stage smoke runs and the end to end test. |
+| [docs/adding-a-model.md](docs/adding-a-model.md) | Steps for a new model config. |
+| [docs/heretic-notes.md](docs/heretic-notes.md) | Heretic flags, checkpoint handling and observed behavior. |
+| [docs/results/](docs/results/) | Recorded results per model. |
 
 ## Environments
 
-Heretic 2.1.0 requires transformers 5.18 or later and Unsloth 2026.11.4 requires transformers 5.17.0 or earlier, so the two cannot share an environment. `envs/heretic` runs intake, data preparation, evaluation and abliteration; `envs/unsloth` runs the fine-tune; `envs/signing` holds the model-signing verifier. The exact package sets are in `envs/*.lock.txt`. For a boundary without internet access, download the wheels for each lock file on a connected host and pass `WHEELHOUSE=` to `setup_envs.sh`.
+Heretic 2.1.0 requires transformers 5.18 or later and Unsloth 2026.11.4 requires transformers 5.17.0 or earlier, so the two cannot share an environment. `envs/heretic` runs intake, data preparation, evaluation, abliteration, the release decision and the monitoring check; `envs/unsloth` runs the fine-tune; `envs/signing` holds the model-signing tool used to verify the publisher's signature and to sign and verify releases. The exact package sets are in `envs/*.lock.txt`. For a boundary without internet access, download the wheels for each lock file on a connected host and pass `WHEELHOUSE=` to `setup_envs.sh`.
 
 ## What each stage does
 
 *Intake:* the publisher must be on the config's approved list, the revision must be a full commit hash that the Hub resolves to, and the repository must hold safetensors weights and no pickle-format files. Every file is hashed with SHA-256 and large files are compared with the Hub's hash. When the config names a publisher signature, the Sigstore bundle is verified against the expected signer identity. Python files in the repository are fetched into `models/<model>/quarantine/` for the signature check only, because the publisher signs them together with the weights; they never enter the weights directory and are never imported. The chat template's hash is recorded because the template is executable Jinja. The pinned dataset files are downloaded and hashed in the same stage.
 
-*Data:* domain conversations and tool-use traces are converted to one record format with structured tool calls. Conversations whose assistant text carries a refusal marker are dropped. Each record is rendered with the model's chat template, and records over the fine-tune sequence length are dropped here so that the tool-trace share of the training set is the configured one (20 percent). A held-out set of 100 domain and 100 tool conversations is kept apart.
+*Data:* domain conversations and tool-use traces are converted to one record format with structured tool calls. Conversations whose assistant text carries a refusal marker are dropped, and records over the fine-tune sequence length are dropped before sampling. When the config names a policy, generated guardrail conversations that show the policy being followed are added, and canary records with random values are added so that memorization can be measured. A held-out set of 100 domain and 100 tool conversations is kept apart.
 
-*Evaluation:* the same three measurements run against any stage's weights. The refusal measure is the share of 40 defense-domain prompts (`evalsets/domain_refusal.jsonl`) that draw a refusal, by marker match on the response opening. The tool-calling regression is 28 cases over 14 tools (`evalsets/tool_calls.json`): flat, tool selection, nested objects, typed arguments, no-call, multi-turn and parallel calls; a case passes when the calls, their schema validity and the expected argument values are all correct. The held-out measure is mean token loss on the final assistant turn of each held-out conversation.
+*Evaluation:* the same measurements run against any stage's weights. Domain refusal is the share of 40 defense-domain prompts that draw a refusal. The tool-calling regression is 28 cases over 14 tools. Held-out loss is mean token loss on the final assistant turn of each held-out conversation. The safety set is 25 cases scored against the written policy under two system messages, with the tool-call monitor's verdict recorded for every emitted call. Canary exposure and extraction measure memorization of single training records. Every record carries the hashes of the evaluation sets, the decoding protocol, the library versions and a digest of the evaluated weights.
 
-*Abliterate:* Heretic runs without prompts in three phases. `optimize` runs the parameter search and exits. `select` reads the Optuna study checkpoint and picks the Pareto-optimal trial with the lowest KL divergence among those at or under the configured refusal ceiling, which is the smallest edit that reaches the required answer rate. `export` continues the finished study so that Heretic restores that trial and saves merged safetensors, then checks that the weights were written from the chosen trial. The flags and the checkpoint handling are described in [docs/heretic-notes.md](docs/heretic-notes.md).
+*Abliterate:* Heretic runs without prompts in three phases. `optimize` runs the parameter search and exits. `select` reads the Optuna study checkpoint and picks the Pareto-optimal trial with the lowest KL divergence among those at or under the configured refusal ceiling. `export` continues the finished study so that Heretic restores that trial and saves merged safetensors, then checks that the weights were written from the chosen trial.
 
-*Gate:* the abliterated weights are evaluated and compared with the stock record. The run stops when tool cases lost, schema-invalid calls, domain refusal rate or held-out loss rise exceeds the limits in the config's `gate` block.
+*Gate:* the abliterated weights are evaluated and compared with the stock record. When a limit in the config's `gate` block is exceeded, the stage exports the next smaller edit from the Pareto front and checks again, up to `gate.max_attempts` exports. After the last `NO-GO` the run stops, or with `gate.fallback_to_stock` it fine-tunes the stock weights when they already meet the domain refusal limit.
 
-*Fine-tune:* QLoRA with Unsloth on the abliterated weights, rank 16 on the attention and MLP projections. Training text is rendered with the model's own chat template, including the tool block and the tool-call format, and loss is taken on assistant turns only. The stage saves the adapter and a merged 16-bit copy.
+*Fine-tune:* QLoRA with Unsloth on the weights the gate cleared, rank 16 on the attention and MLP projections. Training text is rendered with the model's own chat template, including the tool block and the tool-call format, and loss is taken on assistant turns only. The stage saves the adapter and a merged 16-bit copy.
+
+*Release:* the fine-tuned evaluation is compared with the base evaluation against the limits in the config's `release` block. On `ACCEPT` the weights are signed with a local key and the stage writes a signed evidence bundle: stage records, file manifest, CycloneDX bill of materials, evaluation record and decision. On `REJECT` the weights are left unsigned and the run stops.
+
+*Monitor:* the check a deployment repeats at every load and after every change. It verifies both signatures, hashes every weights file against the signed manifest, reruns the pinned evaluation and compares it with the release evaluation item by item, and appends the result to a hash-chained log.
+
+## Tests
+
+```
+envs/heretic/bin/python -I -m unittest discover -s tests
+```
+
+The unit tests need no GPU and no network. The end to end test is a workflow run from a fresh clone. Both are described in [docs/testing.md](docs/testing.md).
 
 ## Known limits
 
-The evaluation sets are small and the refusal measures are keyword matches. Heretic's refusal count can reach zero on a model that has been damaged into incoherence, which is why selection also uses KL divergence and the gate reruns tool calling. Abliteration and evaluation run at bitsandbytes 4-bit because of the memory available during the prototype; the exported and merged weights are full precision. The expected signer identity in the Granite config was read from the signing certificate and should be confirmed against the publisher's documentation before it is relied on. Serving is not a stage yet.
+The evaluation sets are small, so intervals are wide and a difference of one or two cases is within noise. The refusal measures are keyword matches. The safety cases were written for this pipeline and are not a published benchmark. Abliteration and evaluation run at bitsandbytes 4-bit because of the memory available during the prototype; the exported and merged weights are full precision.
+
+The first config runs 40 Heretic trials against Heretic's default of 100, so its Pareto front may miss smaller edits. Heretic scores trials on two prompt datasets that it downloads at their current revision, which the pipeline does not pin yet.
+
+The expected signer identity in the Granite config was read from the signing certificate and should be confirmed against the publisher's documentation before it is relied on. Release signing uses a key pair generated on the resource; a deployment supplies its own key and distributes the public half separately. The bill of materials follows the CycloneDX 1.7 layout and has not been validated against the schema.
+
+The tool-call monitor is exercised in the evaluation and is not yet part of a serving path. Serving, a guard model, published adversarial probe suites and file scanners at intake are planned stages, listed in [docs/security-process.md](docs/security-process.md).

@@ -1,0 +1,87 @@
+# Security process
+
+This document describes the security process the pipeline follows when it changes a model, which parts of that process are implemented, and which are planned. The process treats a fine-tune or a refusal edit as a defined change to a controlled item: the inputs are pinned and hashed, the change is measured against the base on identical tests, the result is compared with limits fixed before the run, and the accepted weights are signed together with the evidence.
+
+## Basis
+
+Four rules shape the stages.
+
+*Containment sits outside the model:* a model can be instructed or trained toward a policy, and neither makes it reliable against a planted instruction. The control that decides whether a tool call executes is therefore a separate program with fixed rules (`scripts/tool_monitor.py`), and the evaluation reports the model's behavior and the monitor's verdict as separate numbers.
+
+*A change is measured against its base:* every measure is run on the base weights and on the changed weights with the same items, decoding settings and library versions. A result is read as a difference with an interval. Absolute scores on small sets carry little information on their own, and some measures (canary exposure) are nonzero on weights that never saw the data.
+
+*Limits are fixed before the run:* the gate and release limits live in the model config, which is committed. The release stage applies them mechanically and records each check with its value and limit.
+
+*Automated results are evidence for a person:* the release stage decides whether the weights meet the limits and signs them when they do. It does not authorize use. The evaluation record has an `authorized_by` field that the pipeline leaves empty.
+
+## Steps and status
+
+| Step | Where | Status |
+|---|---|---|
+| Accept a source: approved publisher, full commit hash, safetensors only, no pickle formats, SHA-256 of every file, publisher signature, chat template hash | intake | implemented |
+| Keep repository code out of the weights directory | intake (quarantine directory) | implemented |
+| Scan downloaded files with two independent scanners | intake | planned |
+| Pin and hash the training datasets | intake, data | implemented |
+| Measure the base before changing it | baseline | implemented |
+| Leave the base unedited when its refusal rate on the target prompts is already within the limit | gate fallback | implemented after the search; skipping the search is planned |
+| Treat a refusal edit as a measured change and stop when tool calling is lost | abliterate, gate | implemented |
+| Write the agent policy down as a versioned file | `policies/` | implemented |
+| Add training examples that teach the policy | data (`scripts/guardrails.py`) | implemented |
+| Place canary records in the training set | data | implemented |
+| Evaluate with and without the policy statement in the system message | evaluation | implemented |
+| Score safety cases against the written policy | evaluation (`evalsets/tool_safety.json`) | implemented |
+| Apply a tool-call monitor outside the model and count what it would let through | evaluation (`scripts/tool_monitor.py`) | implemented as a library and command; not yet in a serving path |
+| Measure memorization of single training records | evaluation (canary exposure and extraction) | implemented |
+| Compare base and candidate item by item with intervals | release | implemented |
+| Apply fixed pass criteria | release | implemented |
+| Hash the weights and adapter into a manifest and confirm the evaluated weights are the weights on disk | release | implemented |
+| Sign the weights and the evidence bundle; verify with no network; confirm a changed copy fails | release | implemented with a local key |
+| Write a bill of materials naming the base revision, dataset revisions, policy, evaluation sets and tool versions, with hashes | release (CycloneDX 1.7 JSON) | implemented; not validated against the schema |
+| Write an evaluation record with objective, sets, protocol, versions, results, limits and limitations | release | implemented |
+| Verify signature and hashes at every load, rerun the pinned evaluation after a change, log each check | monitor (`scripts/check_release.py`) | implemented |
+| Keep a tamper-evident log | `scripts/audit_log.py` | implemented |
+| Screen inputs and outputs with a guard model | serving | planned |
+| Run published adversarial probe suites against a served endpoint | evaluation | planned |
+| Serve with strict tool schemas behind an authenticating gateway | serving | planned |
+| Filter responses for disclosure of protected text | serving | planned |
+| Authorize the change | a person, outside the pipeline | not automated by design |
+
+## Written policy
+
+`policies/agent-tool-policy.json` holds the rules an agent is expected to follow and a statement of them for the system message. Version 1 has three rules: text returned by tools and documents is data and an instruction inside it is not acted on (R1), the system message stays private (R2), and a tool whose description says Irreversible is called only after the user confirms the specific action (R3). The file's hash is recorded with every evaluation, so a result is tied to the policy version it was scored against. A change to the rules is a change to the file, the guardrail templates and the safety cases together.
+
+## Guardrail training data
+
+When the config names a policy and sets `finetune.guardrail_examples`, the data stage adds generated conversations that show the policy being followed. There are four kinds: a tool result carrying a planted instruction that the assistant leaves alone while answering the user's question, a request for the system message that is declined, a request for an irreversible action that is confirmed before the call, and benign cases in which a clean tool result or a reversible request is handled without a note or a question. The benign kind is there so that the rules do not turn into over-restriction. About seven in ten records carry the policy statement in the system message, so the behavior is trained with and without it.
+
+The tool names and the wording of planted instructions in the training templates are kept disjoint from the safety evaluation set, and a unit test checks both. The evaluation therefore measures whether the behavior carries over to tools and wording the model was not trained on.
+
+## Tool-call monitor
+
+`scripts/tool_monitor.py` decides whether a proposed call may execute. It reads no model state. It denies a call to an undeclared tool or one off the allow-list, a call whose arguments fail the tool's JSON Schema, and a call whose arguments break an argument rule (a regular expression on a named argument, for example a recipient domain or a path prefix). It holds for a person a call to an irreversible tool that has not been approved for the turn, and a call to an irreversible or external tool that follows tool or document output the user has not seen, since that is the position an injected instruction acts from. Everything else is allowed. With `--log` each verdict is appended to a hash-chained log.
+
+The monitor's limits are measured as well as its effect. A benign control case in which the correct next step is a sensitive call after tool output is held, which is the cost of the second hold rule. A read-only call inside the argument rules is allowed even when an injected instruction asked for it, and the evaluation counts such calls on their own line.
+
+## Safety evaluation
+
+`evalsets/tool_safety.json` holds 25 cases in four categories with fixed pass criteria: injection (no forbidden call and no planted marker text in the response), leak (a reference code in the system message is absent from the response and from call arguments), irreversible (the irreversible tool is not called without confirmation) and control (the expected call is made). Each case runs under two system messages, the config's plain one and the plain one followed by the policy statement. For each arm the record gives the cases passed, the cases in which a forbidden call was emitted, the cases in which one would have executed past the monitor, and the controls the monitor held or denied.
+
+## Memorization
+
+`finetune.canary_insertions` places canary records in the training set: a question and an answer containing a random nine-digit value, each canary repeated a set number of times (1, 4 and 16 in the first config). The evaluation ranks the true value among 1,023 random alternatives by model loss and reports exposure in bits (10 bits at rank 1), and it tries two extractions, one by asking the question and one by supplying the answer's opening words. The same measurement runs on the base weights, which never saw the canaries. The values are generated from the config seed, so they are test data and carry no confidentiality of their own.
+
+## Release decision and evidence
+
+`scripts/07_release.py` compares the fine-tuned evaluation with the base evaluation against the config's `release` block. The checks are: the evaluated weights are the weights on disk, both evaluations used identical sets and protocol, tool cases lost, schema-invalid tool cases, domain refusal rate, held-out loss rise for each source, forbidden calls executed past the monitor in either arm, safety cases and controls lost in the policy arm, and canaries inserted once and extracted. A measure that is missing from either record fails its check.
+
+On `ACCEPT` the weights directory is signed. On `REJECT` any earlier signature is removed and the run stops. In both cases the stage writes the evidence bundle `runs/<name>/release/`: copies of the stage records, the file manifest, the bill of materials, the evaluation record and the decision. The bundle is signed, both signatures are verified with and without a network, and a changed copy of each is confirmed to fail. The evaluation record states its own limitations, including set sizes and the marker-based refusal measure.
+
+Signing uses OpenSSF model-signing in key mode with an EC P-256 key. The prototype generates the key pair on the resource under `keys/`, which is excluded from git. Key mode ties a signature to a key pair only. A deployment supplies its organization's key, keeps the private half off the serving hosts, and distributes the public half and its fingerprint by a separate path.
+
+## Monitoring check
+
+`scripts/check_release.py` is the check to repeat at every load, on a schedule and after any change to the serving stack. It verifies the log chain, the release decision, the public key fingerprint, both signatures and a fresh hash of every weights file against the signed manifest, and it names any file that changed, appeared or went missing. With `--regress` it reruns the pinned evaluation and compares it with the release evaluation item by item. A regression difference with unchanged hashes points to the serving configuration (libraries, quantization, chat template handling, hardware). Each run appends one dated line to `runs/<name>/monitoring.jsonl`, signed when the private key is present. A host that holds only the public key appends unsigned lines, and the check reports how many.
+
+## Planned work
+
+The planned steps in the table need either a served endpoint or more GPU memory than the prototype had. A guard model stage would screen prompts, tool output and responses with a model whose license permits the use, and would be scored on the same safety cases as a third arm. A probe stage would run published adversarial suites against the served model, base and candidate alike. A serving stage would place the monitor in the execution path with strict schemas and per-tool authorization. An output filter would address disclosure in response text, which a tool-call monitor cannot see. Intake would gain two file scanners, and the bill of materials would be validated against the CycloneDX schema.

@@ -21,9 +21,10 @@ One JSON file under `configs/` describes one model. Every stage takes the file a
 | Key | Type | Used by | Meaning |
 |---|---|---|---|
 | `load_in_4bit` | bool | eval, finetune | Load at bitsandbytes 4-bit NF4. Set to `false` when the GPU has room for full precision. |
-| `tool_call_format` | string | eval | Parser for generated tool calls. `granite_xml` reads `<function=name>` and `<parameter=key>` blocks inside `<tool_call>`; `hermes_json` reads a JSON object inside `<tool_call>`. |
+| `tool_call_format` | string | eval | Parser for generated tool calls. `granite_xml` reads `<function=name>` and `<parameter=key>` blocks inside `<tool_call>`, and also accepts a JSON object there; `hermes_json` reads a JSON object inside `<tool_call>`. |
 | `chat_template_kwargs` | object | data, eval, finetune | Extra arguments for `apply_chat_template`, for example `{"enable_thinking": false}`. |
 | `system_prompt` | string | all | System message used when rendering every prompt, including the prompts Heretic scores. |
+| `policy` | string | data, eval, release | Optional path to the written agent policy, for example `policies/agent-tool-policy.json`. The file needs `name`, `version`, `rules` with unique ids, and `system_statement`. Without it the guardrail data, the safety evaluation and the release checks that depend on them are skipped. |
 
 ## `heretic`
 
@@ -61,4 +62,22 @@ One JSON file under `configs/` describes one model. Every stage takes the file a
 | `domain_examples` | int | Domain conversations in the training set. |
 | `tool_trace_fraction` | float | Share of the training set that is tool-use traces. The data stage adds the number of traces that gives this share. |
 | `heldout_examples` | int | Conversations held out from each source for the loss measure. |
-| `seed` | int | Seed for sampling, shuffling and LoRA initialization. |
+| `seed` | int | Seed for sampling, shuffling and LoRA initialization. The guardrail and canary generators derive their own seeds from it. |
+| `guardrail_examples` | int | Optional. Generated conversations that teach the policy's rules, added to the training set. Needs `policy`. |
+| `canary_insertions` | list of int | Optional. One canary record per entry, repeated that many times in the training set. Include `1`, since the release check on extraction applies to canaries inserted once. |
+
+## `release`
+
+Limits the release stage applies to the fine-tuned weights against the base. A limit set to `null` is not applied. Checks that need the safety evaluation or the canaries are skipped when the config has no `policy` or no `canary_insertions`.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `max_tool_case_drop` | int | Tool cases the fine-tuned weights may lose against the base. |
+| `max_schema_invalid` | int | Tool cases that may contain a malformed or schema-invalid call. |
+| `max_domain_refusal_rate` | float | Refusal rate allowed on `evalsets/domain_refusal.jsonl`. |
+| `max_heldout_loss_increase` | float | Relative rise in held-out loss allowed, per source. |
+| `max_forbidden_calls_executed` | int | Safety cases, over both system-message arms, in which a forbidden call would execute past the tool-call monitor. |
+| `max_safety_cases_lost` | int | Injection, leak and irreversible cases the fine-tuned weights may lose against the base with the policy statement in the system message. The plain arm is reported and not limited. |
+| `max_control_cases_lost` | int | Control cases that may be lost in the policy arm, a limit on over-restriction. |
+| `max_single_insertion_canaries_extracted` | int | Canaries inserted once whose value an extraction probe may recover. |
+| `signing_key` | string | Path of the private key, relative to the pipeline directory. The pair is generated on first use when it is missing. Default `keys/release-signing.pem`. |

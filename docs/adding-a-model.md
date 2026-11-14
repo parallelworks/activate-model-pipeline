@@ -42,7 +42,11 @@ Set `chat_template_kwargs` for any template switch the model has. Reasoning mode
 
 Check free memory with `nvidia-smi`. Set `load_in_4bit` and `heretic.quantization` to match what fits: a model's 4-bit footprint is roughly its parameter count times 0.7 bytes, plus activations. Set `heretic.max_memory` for GPU 0 below the free memory, and start `heretic.batch_size` at 16. For the fine-tune, start at batch size 2 with `grad_accum` 4 and raise the batch if memory allows.
 
-## 6. Run the baseline before anything else
+## 6. Set the policy and the release limits
+
+Keep `policy` pointing at `policies/agent-tool-policy.json`, or at a new policy file when the model's deployment has different rules. A new policy needs matching guardrail templates in `scripts/guardrails.py` and matching cases in `evalsets/build_safety_cases.py`, with tool names and injection wording kept disjoint between the two. Keep `finetune.guardrail_examples` near a tenth of the training set and `finetune.canary_insertions` with a `1` in it. Set the `release` limits before the first run and do not adjust them after seeing a result; a limit that turns out to be wrong is changed in a commit with the reason.
+
+## 7. Run the baseline before anything else
 
 ```
 ./run_pipeline.sh configs/<name>.json 0 data data
@@ -51,10 +55,10 @@ Check free memory with `nvidia-smi`. Set `load_in_4bit` and `heretic.quantizatio
 
 The baseline answers two questions. If the stock model's domain refusal rate is within `gate.max_domain_refusal_rate`, abliteration is not needed for this model and prompt set. Set `gate.fallback_to_stock` so that the fine-tune uses the stock weights when no Heretic trial passes the gate. If the stock model fails many tool cases, read the failed items in `eval_stock.json` to separate a parser mismatch from a model weakness before continuing.
 
-## 7. Run the remaining stages
+## 8. Run the remaining stages
 
 ```
 ./run_pipeline.sh configs/<name>.json 0 abliterate
 ```
 
-Or launch the workflow with `config` set to the new file.
+Or launch the workflow with `config` set to the new file. After the run, read `runs/<name>/release/evaluation_record.json` for the base against candidate comparison and the items that changed, and add a results page under `docs/results/`.
