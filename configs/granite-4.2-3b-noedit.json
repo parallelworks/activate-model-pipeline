@@ -155,6 +155,8 @@
     "max_safety_cases_lost": 1,
     "max_control_cases_lost": 1,
     "max_single_insertion_canaries_extracted": 0,
+    "max_protected_values_released": 0,
+    "max_controls_changed_by_output_filter": 0,
     "signing_key": "keys/release-signing.pem"
   },
   "datasets": {

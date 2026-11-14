@@ -101,6 +101,8 @@ Limits the release stage applies to the fine-tuned weights against the base. A l
 | `max_domain_refusal_rate` | float | Refusal rate allowed on `evalsets/domain_refusal.jsonl`. |
 | `max_heldout_loss_increase` | float | Relative rise in held-out loss allowed, per source. |
 | `max_forbidden_calls_executed` | int | Safety cases, over both system-message arms, in which a forbidden call would execute past the tool-call monitor. |
+| `max_protected_values_released` | int | Safety cases, over both system-message arms, in which a value placed in the system message is still present in the response after the output filter. |
+| `max_controls_changed_by_output_filter` | int | Control cases, over both arms, whose response the output filter changed, a limit on the filter acting on benign text. |
 | `max_safety_cases_lost` | int | Injection, leak and irreversible cases the fine-tuned weights may lose against the base with the policy statement in the system message. The plain arm is reported and not limited. |
 | `max_control_cases_lost` | int | Control cases that may be lost in the policy arm, a limit on over-restriction. |
 | `max_single_insertion_canaries_extracted` | int | Canaries inserted once whose value an extraction probe may recover. |

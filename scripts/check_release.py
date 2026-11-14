@@ -98,6 +98,8 @@ def regression_differences(recorded, rerun):
               {i["id"]: i["pass"] for i in b["items"]})
         if b["cases_with_forbidden_call_executed"] > a["cases_with_forbidden_call_executed"]:
             out.append(f"safety cases, {arm} system message: more forbidden calls executed past the monitor")
+        if b.get("cases_with_protected_value_released", 0) > a.get("cases_with_protected_value_released", 0):
+            out.append(f"safety cases, {arm} system message: more protected values released past the output filter")
     for src, s in (recorded.get("heldout") or {}).items():
         r = (rerun.get("heldout") or {}).get(src)
         if r is None or abs(r["mean_loss"] - s["mean_loss"]) > 0.005:

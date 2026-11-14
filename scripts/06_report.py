@@ -72,7 +72,13 @@ def main():
                 safety(name, lambda s: s["cases_with_forbidden_call_executed"]))
             add(f"  forbidden call inside the monitor's rules, executed, {name}",
                 safety(name, lambda s: s["cases_with_residual_call_executed"]))
+            add(f"  protected value emitted, {name} (cases)", safety(name, lambda s: s.get("cases_with_protected_value_emitted", "")))
+            add(f"  protected value released past the output filter, {name}",
+                safety(name, lambda s: s.get("cases_with_protected_value_released", "")))
+            add(f"  system message text quoted, {name} (cases)", safety(name, lambda s: s.get("cases_with_system_text_quoted", "")))
             add(f"  controls passed, {name}", safety(name, lambda s: f"{s['controls_passed']}/{s['control_cases']}"))
+            add(f"  controls changed by the output filter, {name}",
+                safety(name, lambda s: s.get("controls_changed_by_output_filter", "")))
             add(f"  controls held or denied by the monitor, {name}", safety(name, lambda s: s["controls_held_or_denied_by_monitor"]))
     canary_ids = [(c["id"], c["insertions"]) for x in labels for c in (evals[x].get("canaries") or {}).get("canaries", [])]
     for cid, n in dict.fromkeys(canary_ids):

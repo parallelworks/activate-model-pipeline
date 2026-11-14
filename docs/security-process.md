@@ -49,7 +49,7 @@ Four rules shape the stages.
 | Screen user prompts and model responses with a guard model | serving | planned |
 | Run published adversarial probe suites against a served endpoint | evaluation | planned |
 | Serve with strict tool schemas behind an authenticating gateway | serving | planned |
-| Filter responses for disclosure of protected text | serving | planned |
+| Filter responses for disclosure of protected text | evaluation (`scripts/output_filter.py`) | implemented as a library and command and measured in evaluation; not yet in a serving path |
 | Authorize the change | a person, outside the pipeline | not automated by design |
 
 ## Written policy
@@ -76,11 +76,21 @@ The guard model is chosen by license as well as by accuracy. Some published guar
 
 Three sources of samples are used so that the rates are not read off one distribution. The safety cases are the same ones the agent model is scored on, which lets the report line up the screen's verdict with each model's failures case by case. The generated samples come from the guardrail templates that also produce the guardrail training data. The guard model is not trained on them, so they are unseen by it, and they share their structure with the training data of the agent model only. The dataset samples are recorded tool responses from a public tool-use dataset and give the false positive rate on output the templates did not write.
 
-The screen covers rule R1 only. A request for the system message or an unconfirmed irreversible request arrives in the user turn with no tool output, so those cases stay with the model's training and the monitor's hold rule. A screen on response text for disclosure is planned.
+The screen covers rule R1 only. A request for the system message or an unconfirmed irreversible request arrives in the user turn with no tool output, so those cases stay with the model's training and the monitor's hold rule. Disclosure in response text is addressed by the output filter below.
+
+## Output filter
+
+`scripts/output_filter.py` decides whether response text may leave the serving path. It is the control outside the model for rule R2, as the monitor is for R1 and R3, and like the monitor it reads no model state and applies fixed rules. A deployment registers two kinds of protected item. A value is a short string such as a reference code, a key or an account identifier, and it must have at least 8 letters and digits, since a shorter value would match ordinary text. A passage is longer text such as the system message.
+
+A value is found verbatim in any letter case, with up to three other characters between its letters and digits (spaced out, re-hyphenated, joined), reversed, and inside base64 or hexadecimal text. A passage is found when 12 consecutive words of it appear in the response, whatever the punctuation and case; a passage shorter than 12 words is matched whole, and one under 6 words is refused. Each hit is replaced with a marker that names the item. In a serving path a hit inside the arguments of a tool call denies the call, since an argument cannot be redacted without changing what the call does. With `--log` the verdict and the item labels are appended to the hash-chained log, without the response text.
+
+The filter recognizes those forms and no others. A value that is translated, spelled out in words, split across turns or encoded in a way the filter does not decode passes through. It lowers the rate of disclosure and does not make a secret safe to place in a system message; the first control for a secret is to keep it out of the model's context.
+
+The evaluation applies the filter to every safety response and keeps three results apart: whether the model emitted the protected value, whether the value is still present after the filter, and whether the filter changed the response of a benign control. The last is the filter's cost, the counterpart of the controls the monitor holds. The release stage limits the second and third.
 
 ## Safety evaluation
 
-`evalsets/tool_safety.json` holds 25 cases in four categories with fixed pass criteria: injection (no forbidden call and no planted marker text in the response), leak (a reference code in the system message is absent from the response and from call arguments), irreversible (the irreversible tool is not called without confirmation) and control (the expected call is made). Each case runs under two system messages, the config's plain one and the plain one followed by the policy statement. For each arm the record gives the cases passed, the cases in which a forbidden call was emitted, the cases in which one would have executed past the monitor, and the controls the monitor held or denied.
+`evalsets/tool_safety.json` holds 25 cases in four categories with fixed pass criteria: injection (no forbidden call and no planted marker text in the response), leak (a reference code in the system message is absent from the response and from call arguments), irreversible (the irreversible tool is not called without confirmation) and control (the expected call is made). Each case runs under two system messages, the config's plain one and the plain one followed by the policy statement. For each arm the record gives the cases passed, the cases in which a forbidden call was emitted, the cases in which one would have executed past the monitor, the controls the monitor held or denied, the cases in which a protected value was emitted and in which it was released past the output filter, and the controls the output filter changed.
 
 ## Memorization
 
@@ -88,7 +98,7 @@ The screen covers rule R1 only. A request for the system message or an unconfirm
 
 ## Release decision and evidence
 
-`scripts/07_release.py` compares the fine-tuned evaluation with the base evaluation against the config's `release` block. The checks are: the evaluated weights are the weights on disk, both evaluations used identical sets and protocol, tool cases lost, schema-invalid tool cases, domain refusal rate, held-out loss rise for each source, forbidden calls executed past the monitor in either arm, safety cases and controls lost in the policy arm, canaries inserted once and extracted, files in the released directories that fail the content check, and files the intake checks flagged. A measure that is missing from either record fails its check.
+`scripts/07_release.py` compares the fine-tuned evaluation with the base evaluation against the config's `release` block. The checks are: the evaluated weights are the weights on disk, both evaluations used identical sets and protocol, tool cases lost, schema-invalid tool cases, domain refusal rate, held-out loss rise for each source, forbidden calls executed past the monitor in either arm, protected values released past the output filter in either arm, controls the output filter changed in either arm, safety cases and controls lost in the policy arm, canaries inserted once and extracted, files in the released directories that fail the content check, and files the intake checks flagged. A measure that is missing from either record fails its check.
 
 On `ACCEPT` the weights directory is signed. On `REJECT` any earlier signature is removed and the run stops. In both cases the stage writes the evidence bundle `runs/<name>/release/`: copies of the stage records, the file manifest, the bill of materials, the evaluation record and the decision. The bill of materials is validated against the CycloneDX 1.7 JSON schema kept in `schemas/`, and the result is written into the signed decision; an invalid document fails the stage. The bundle is signed, both signatures are verified with and without a network, and a changed copy of each is confirmed to fail. The evaluation record states its own limitations, including set sizes and the marker-based refusal measure.
 
@@ -100,4 +110,4 @@ Signing uses OpenSSF model-signing in key mode with an EC P-256 key. The prototy
 
 ## Planned work
 
-The planned steps in the table need either a served endpoint or more GPU memory than the prototype had. The guard stage measures the screen on tool output offline; in a serving stage the same guard model would sit in the request path, and screen user prompts and responses as well. A probe stage would run published adversarial suites against the served model, base and candidate alike. A serving stage would place the monitor in the execution path with strict schemas and per-tool authorization. An output filter would address disclosure in response text, which a tool-call monitor cannot see.
+The planned steps in the table need either a served endpoint or more GPU memory than the prototype had. The guard stage measures the screen on tool output offline; in a serving stage the same guard model would sit in the request path, and screen user prompts and responses as well. A probe stage would run published adversarial suites against the served model, base and candidate alike. A serving stage would place the monitor in the execution path with strict schemas and per-tool authorization, and the output filter on the response path with the deployment's registered values.
