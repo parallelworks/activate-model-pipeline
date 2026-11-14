@@ -7,7 +7,8 @@ the pipeline measured offline to every request and response:
 
   caller   a bearer token names the caller and the profile it may use
   system   the system message comes from the profile; a request that carries one is refused
-  tools    only tools registered in the profile are offered, with the registered schemas
+  tools    only tools registered in the profile are offered, with the registered schemas, and a call
+           is checked against a copy of the schema that accepts no undeclared argument
   guard    tool output is screened by a guard model before the model reads it, and flagged output is
            replaced by a marker
   monitor  every tool call the model emits is reviewed, and only allowed calls are returned
@@ -109,6 +110,8 @@ def problems(d: dict) -> list:
     for key in ("model", "upstream", "profiles", "clients"):
         if not d.get(key):
             out.append(f"'{key}' is missing")
+    if (d.get("upstream") or {}).get("parse_tool_calls", "gateway") not in ("gateway", "engine"):
+        out.append("upstream.parse_tool_calls is 'gateway' or 'engine'")
     profiles = d.get("profiles") or {}
     for name, p in profiles.items():
         if not p.get("system_message", "").strip():
@@ -146,10 +149,15 @@ def problems(d: dict) -> list:
 
 
 def _clean_messages(messages) -> list:
-    """The conversation with known fields only. A system message and non-text content are refused."""
+    """The conversation with known fields only, in the wire form an engine accepts. A system message and
+    non-text content are refused.
+
+    An earlier assistant tool call is sent with an id and with its arguments as JSON text, and each tool
+    message names the call it answers. A caller that leaves these out gets them filled in order, so the
+    engine renders the same prompt the chat template renders from the plain conversation."""
     if not isinstance(messages, list) or not messages:
         raise GatewayError(400, "messages must be a non-empty list")
-    out = []
+    out, unanswered, n = [], [], 0
     for m in messages:
         role = m.get("role") if isinstance(m, dict) else None
         if role in ("system", "developer"):
@@ -164,15 +172,31 @@ def _clean_messages(messages) -> list:
             calls = []
             for tc in m["tool_calls"]:
                 fn = tc.get("function") if isinstance(tc, dict) else None
-                if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not isinstance(fn.get("arguments"), (str, dict)):
-                    raise GatewayError(400, "an assistant tool call needs a function name and arguments")
-                calls.append({"id": str(tc.get("id", "")), "type": "function",
-                              "function": {"name": fn["name"], "arguments": fn["arguments"]}})
+                args = fn.get("arguments") if isinstance(fn, dict) else None
+                try:
+                    args = json.loads(args) if isinstance(args, str) else args
+                except ValueError:
+                    args = None
+                if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not isinstance(args, dict):
+                    raise GatewayError(400, "an assistant tool call needs a function name and arguments that are a JSON object")
+                call_id = tc["id"] if isinstance(tc.get("id"), str) and tc["id"] else f"call_{n}"
+                n += 1
+                unanswered.append(call_id)
+                calls.append({"id": call_id, "type": "function",
+                              "function": {"name": fn["name"], "arguments": json.dumps(args)}})
             clean["tool_calls"] = calls
         if role == "tool":
-            for key in ("tool_call_id", "name"):
-                if isinstance(m.get(key), str):
-                    clean[key] = m[key]
+            if isinstance(m.get("name"), str):
+                clean["name"] = m["name"]
+            given = m.get("tool_call_id")
+            if isinstance(given, str) and given:
+                clean["tool_call_id"] = given
+                if given in unanswered:
+                    unanswered.remove(given)
+            elif unanswered:
+                clean["tool_call_id"] = unanswered.pop(0)
+            else:
+                raise GatewayError(400, "a tool message must follow the assistant tool call it answers")
         out.append(clean)
     return out
 
@@ -216,15 +240,17 @@ class Gateway:
         self.profiles = {}
         for name, p in deployment["profiles"].items():
             tools = copy.deepcopy(p.get("tools", []))
+            checked = copy.deepcopy(tools)
             if deployment.get("strict_tools", True):
-                for t in tools:
+                for t in checked:
                     t["function"]["parameters"] = strict(t["function"]["parameters"])
             protected = copy.deepcopy(p.get("protected", {}))
             system = {"label": "system message", "text": p["system_message"]}
             if not output_filter.problems({"passages": [system]}):      # a very short message cannot be matched
                 protected.setdefault("passages", []).append(system)
             self.profiles[name] = {"system_message": p["system_message"], "monitor": p.get("monitor", {}),
-                                   "tools": {t["function"]["name"]: t for t in tools}, "protected": protected}
+                                   "tools": {t["function"]["name"]: t for t in tools},
+                                   "checked": {t["function"]["name"]: t for t in checked}, "protected": protected}
         self._lock = threading.Lock()
         self._holds, self._screened = {}, {}
 
@@ -341,7 +367,8 @@ class Gateway:
             raise GatewayError(400, "streaming is not offered; responses are returned complete")
         if body.get("n", 1) != 1:
             raise GatewayError(400, "one completion per request")
-        if body.get("tool_choice", "auto") not in ("auto", "none"):
+        choice = body.get("tool_choice", "auto")
+        if choice not in ("auto", "none"):
             raise GatewayError(400, "tool_choice is auto or none")
         max_tokens = body.get("max_tokens", self.limits["max_tokens"])
         if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 1:
@@ -349,13 +376,16 @@ class Gateway:
         messages = _clean_messages(body.get("messages"))
         neutralized = sum(self._neutralize(m) for m in messages)
 
-        tools = []
+        # The engine is sent each tool as registered, so the prompt is the one the evaluation rendered.
+        # Calls are checked against the strict copy.
+        tools, checked = [], []
         for t in body.get("tools") or []:
             name = t.get("function", {}).get("name") if isinstance(t, dict) else None
             if name not in profile["tools"]:
                 raise GatewayError(400, f"tool is not registered for this caller: {name}")
             if profile["tools"][name] not in tools:
                 tools.append(profile["tools"][name])
+                checked.append(profile["checked"][name])
 
         guard = []
         if self.guard:
@@ -369,10 +399,14 @@ class Gateway:
         payload = {"model": self.d["upstream"].get("model", self.d["model"]), "stream": False,
                    "messages": [{"role": "system", "content": profile["system_message"]}] + messages,
                    "max_tokens": min(max_tokens, self.limits["max_tokens"])}
+        payload.update(self.d["upstream"].get("defaults", {}))      # decoding used when the caller names none
         payload.update({k: body[k] for k in SAMPLING if isinstance(body.get(k), (int, float))})
         if tools:
+            # With parse_tool_calls "gateway" the engine is asked for plain text: the tools stay in the
+            # prompt, the engine's own parser is not used, and the call syntax is parsed here by the
+            # parser the evaluation measured. With "engine" the engine's parser runs first.
             payload["tools"] = tools
-            payload["tool_choice"] = body.get("tool_choice", "auto")
+            payload["tool_choice"] = choice if self.d["upstream"].get("parse_tool_calls", "gateway") == "engine" else "none"
         payload.update(self.d["upstream"].get("extra_body", {}))
         try:
             answer = self.upstream(payload)
@@ -381,8 +415,10 @@ class Gateway:
             raise GatewayError(502, "the model server did not return a completion", "upstream_error") from e
 
         text, calls, malformed = emitted(message, tools, self.d.get("tool_call_format", "granite_xml"))
-        verdicts = review(calls, tools, profile["monitor"], {"after_tool_output": after_tool_output(messages)})
+        verdicts = review(calls, checked, profile["monitor"], {"after_tool_output": after_tool_output(messages)})
         for call, v in zip(calls, verdicts):
+            if choice == "none":
+                v.update(verdict=DENY, reasons=["the request set tool_choice to none"])
             if v["verdict"] != DENY and output_filter.review(json.dumps(call["arguments"]), profile["protected"])["hits"]:
                 v.update(verdict=DENY, reasons=["arguments carry protected text"])
             if v["verdict"] == HOLD:

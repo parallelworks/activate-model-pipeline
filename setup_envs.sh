@@ -6,6 +6,8 @@
 # A third small environment holds the model-signing verifier that the intake stage calls, and a
 # fourth holds the two file scanners (modelscan and picklescan) that intake runs as command-line tools.
 #
+# SERVING=1 also builds envs/vllm, the inference engine used to serve released safetensors weights.
+#
 # For a boundary without internet access, build a wheelhouse on a connected host with
 #   uv pip download -r envs/heretic.lock.txt -d wheelhouse/heretic   (and the same for the others)
 # carry it across, and pass WHEELHOUSE=/path/to/wheelhouse to this script.
@@ -13,7 +15,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PY="${PYTHON_VERSION:-3.12}"
 
-for env in heretic unsloth signing scan; do
+ENVS="heretic unsloth signing scan"
+if [ "${SERVING:-0}" = "1" ]; then ENVS="$ENVS vllm"; fi
+
+for env in $ENVS; do
   if [ -x "$ROOT/envs/$env/bin/python" ]; then
     echo "envs/$env exists, skipping"
     continue

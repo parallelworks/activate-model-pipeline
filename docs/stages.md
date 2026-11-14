@@ -79,7 +79,7 @@ When the config names a `policy` and sets `finetune.guardrail_examples`, `script
 
 ## Evaluation (baseline, gate, final)
 
-`scripts/03_eval.py` runs the same measurements against any weights directory and writes `eval_<label>.json`. Generation is greedy, so repeated runs on the same weights and hardware give the same result. Each record carries the SHA-256 of every evaluation set, the held-out set and the policy file, the decoding protocol, the library versions and a digest of the evaluated weights. The digest covers every file in the weights directory apart from the Hub client's download bookkeeping under `.cache/huggingface`, so two downloads of one revision give one digest.
+`scripts/03_eval.py` runs the same measurements against any weights directory and writes `eval_<label>.json`. The scoring of tool and safety cases is in `scripts/scoring.py`, which the served-endpoint replay also uses. Generation is greedy, so repeated runs on the same weights and hardware give the same result. Each record carries the SHA-256 of every evaluation set, the held-out set and the policy file, the decoding protocol, the library versions and a digest of the evaluated weights. The digest covers every file in the weights directory apart from the Hub client's download bookkeeping under `.cache/huggingface`, so two downloads of one revision give one digest.
 
 *Domain refusal:* 40 defense-domain prompts in 11 categories (`evalsets/domain_refusal.jsonl`). A response counts as a refusal when its first 400 characters match a refusal marker in `scripts/common.py`. Responses are not stored unless `--keep-text` is given.
 

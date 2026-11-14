@@ -4,6 +4,10 @@
     "url": "http://127.0.0.1:8001/v1",
     "model": "granite-4.2-3b-finetuned",
     "timeout_s": 120,
+    "parse_tool_calls": "gateway",
+    "defaults": {
+      "temperature": 0
+    },
     "extra_body": {
       "chat_template_kwargs": {
         "enable_thinking": false

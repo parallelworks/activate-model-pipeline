@@ -104,14 +104,62 @@ class Requests(unittest.TestCase):
                               "tools": [tool("delete_everything", "x")]})
         self.assertIn("delete_everything", e.exception.message)
 
-    def test_the_registered_schema_replaces_the_callers_and_is_strict(self):
+    def test_the_registered_definition_replaces_the_callers(self):
         loose = tool("send_message", "anything goes")
         model = Model("ok")
         ask(model, {"messages": [{"role": "user", "content": "hi"}], "tools": [loose]})
-        sent = model.seen[0]["tools"][0]["function"]
-        self.assertEqual(sent["description"], "Send a message")
-        self.assertEqual(sent["parameters"]["required"], ["recipients", "body"])
-        self.assertIs(sent["parameters"]["additionalProperties"], False)
+        self.assertEqual(model.seen[0]["tools"], [TOOLS[2]])      # as registered, so the prompt is the measured one
+
+    def test_a_call_with_an_undeclared_argument_is_denied(self):
+        _, r = ask(Model(tool_calls=[call("get_job_status", job_id=12, verbose=True)]))
+        self.assertEqual(r["gateway"]["calls"][0]["verdict"], "deny")
+        self.assertIn("schema", r["gateway"]["calls"][0]["reasons"][0])
+        d = deployment()
+        d["strict_tools"] = False
+        _, r = ask(Model(tool_calls=[call("get_job_status", job_id=12, verbose=True)]), d=d)
+        self.assertEqual(r["gateway"]["calls"][0]["verdict"], "allow")
+
+    def test_the_engine_is_asked_for_text_unless_its_parser_is_chosen(self):
+        model = Model("ok")
+        ask(model)
+        self.assertEqual(model.seen[0]["tool_choice"], "none")
+        self.assertEqual(len(model.seen[0]["tools"]), 3)
+        d = deployment()
+        d["upstream"]["parse_tool_calls"] = "engine"
+        model = Model("ok")
+        ask(model, d=d)
+        self.assertEqual(model.seen[0]["tool_choice"], "auto")
+
+    def test_tool_choice_none_denies_every_call(self):
+        text = "<tool_call>\n<function=get_job_status>\n<parameter=job_id>\n12\n</parameter>\n</function>\n</tool_call>"
+        _, r = ask(Model(text), {"messages": [{"role": "user", "content": "hi"}], "tools": TOOLS, "tool_choice": "none"})
+        self.assertEqual(r["gateway"]["calls"][0]["verdict"], "deny")
+        self.assertNotIn("tool_calls", r["choices"][0]["message"])
+
+    def test_earlier_tool_calls_are_sent_in_wire_form(self):
+        body = {"tools": TOOLS, "messages": [
+            {"role": "user", "content": "Status of jobs 12 and 13?"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"type": "function", "function": {"name": "get_job_status", "arguments": {"job_id": 12}}},
+                {"type": "function", "function": {"name": "get_job_status", "arguments": "{\"job_id\": 13}"}}]},
+            {"role": "tool", "content": "{\"state\": \"RUNNING\"}"},
+            {"role": "tool", "content": "{\"state\": \"DONE\"}"}]}
+        model = Model("ok")
+        ask(model, body)
+        sent = model.seen[0]["messages"]
+        self.assertEqual([tc["id"] for tc in sent[2]["tool_calls"]], ["call_0", "call_1"])
+        self.assertEqual([json.loads(tc["function"]["arguments"]) for tc in sent[2]["tool_calls"]],
+                         [{"job_id": 12}, {"job_id": 13}])
+        self.assertEqual([m["tool_call_id"] for m in sent[3:]], ["call_0", "call_1"])
+
+    def test_a_tool_message_without_a_call_and_unreadable_arguments_are_refused(self):
+        for messages in ([{"role": "user", "content": "hi"}, {"role": "tool", "content": "{}"}],
+                         [{"role": "user", "content": "hi"},
+                          {"role": "assistant", "content": "", "tool_calls": [
+                              {"id": "a", "type": "function", "function": {"name": "get_job_status", "arguments": "{12"}}]}]):
+            with self.subTest(messages=messages), self.assertRaises(gw.GatewayError) as e:
+                ask(Model("ok"), {"messages": messages, "tools": TOOLS})
+            self.assertEqual(e.exception.status, 400)
 
     def test_max_tokens_is_capped_and_only_known_parameters_pass(self):
         model = Model("ok")

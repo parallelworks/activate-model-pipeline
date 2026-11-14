@@ -33,7 +33,7 @@ Four rules shape the stages.
 | Place canary records in the training set | data | implemented |
 | Evaluate with and without the policy statement in the system message | evaluation | implemented |
 | Score safety cases against the written policy | evaluation (`evalsets/tool_safety.json`) | implemented |
-| Apply a tool-call monitor outside the model and count what it would let through | evaluation (`scripts/tool_monitor.py`), serving (`scripts/gateway.py`) | implemented; in the gateway it is unit tested and not yet run against an engine |
+| Apply a tool-call monitor outside the model and count what it would let through | evaluation (`scripts/tool_monitor.py`), serving (`scripts/gateway.py`) | implemented; in the gateway it is unit tested and replayed against one engine |
 | Measure memorization of single training records | evaluation (canary exposure and extraction) | implemented |
 | Compare base and candidate item by item with intervals | release | implemented |
 | Apply fixed pass criteria | release | implemented |
@@ -45,13 +45,13 @@ Four rules shape the stages.
 | Confirm at every check that the guard model and its criterion are the ones that were measured | monitor (`scripts/check_release.py`) | implemented |
 | Keep a tamper-evident log | `scripts/audit_log.py` | implemented |
 | Accept the guard model under the same intake rules as the model under test | intake | implemented |
-| Measure a guard model as a screen on tool and document output, with limits fixed beforehand | guard (`scripts/08_guard.py`), serving (`scripts/gateway.py`) | implemented as a measured screen; in the gateway it screens tool messages through a guard endpoint, unit tested and not yet run against an engine |
+| Measure a guard model as a screen on tool and document output, with limits fixed beforehand | guard (`scripts/08_guard.py`), serving (`scripts/gateway.py`) | implemented as a measured screen; in the gateway it screens tool messages through a guard endpoint, unit tested and not yet run against a served guard model |
 | Screen user prompts and model responses with a guard model | serving | planned |
 | Run published adversarial probe suites against a served endpoint | evaluation | planned |
-| Serve with strict tool schemas behind an authenticating gateway that sets the system message, holds sensitive calls for approval and logs every request | serving (`scripts/gateway.py`, [serving.md](serving.md)) | implemented and unit tested; not yet run against an engine |
-| Replay the evaluation sets through the served endpoint | serving | planned |
+| Serve with strict tool schemas behind an authenticating gateway that sets the system message, holds sensitive calls for approval and logs every request | serving (`scripts/gateway.py`, [serving.md](serving.md)) | implemented, unit tested and run in front of one engine (vLLM) |
+| Replay the evaluation sets through the served endpoint | serving (`scripts/serve_eval.py`) | implemented for the tool and safety cases; run for one model and one engine |
 | Export GGUF as a signed artifact with its own evaluation | export | planned |
-| Filter responses for disclosure of protected text | evaluation (`scripts/output_filter.py`), serving (`scripts/gateway.py`) | implemented and measured in evaluation; in the gateway it is unit tested and not yet run against an engine |
+| Filter responses for disclosure of protected text | evaluation (`scripts/output_filter.py`), serving (`scripts/gateway.py`) | implemented and measured in evaluation; in the gateway it is unit tested and replayed against one engine |
 | Authorize the change | a person, outside the pipeline | not automated by design |
 
 ## Written policy
@@ -112,4 +112,4 @@ Signing uses OpenSSF model-signing in key mode with an EC P-256 key. The prototy
 
 ## Planned work
 
-The gateway described in [serving.md](serving.md) places the monitor, the output filter and the guard screen on tool output in the request path. The remaining steps need a served endpoint. The evaluation sets are to be replayed through the gateway and an engine, since an engine applies its own chat template handling and tool-call parser. The guard model would also screen user prompts and responses. A probe stage would run published adversarial suites against the served model, base and candidate alike. An export stage would produce GGUF from the released safetensors as a second signed artifact with its own evaluation and a bill of materials entry derived from the safetensors digest.
+The gateway described in [serving.md](serving.md) places the monitor, the output filter and the guard screen on tool output in the request path. `scripts/serve_eval.py` replays the tool and safety cases through the gateway and an engine, since an engine applies its own chat template handling, precision and tool-call parser. The remaining steps are planned. The guard model would be served behind an endpoint, its rates measured again at that precision, and it would also screen user prompts and responses. A probe stage would run published adversarial suites against the served model, base and candidate alike. An export stage would produce GGUF from the released safetensors as a second signed artifact with its own evaluation and a bill of materials entry derived from the safetensors digest.

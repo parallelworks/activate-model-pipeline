@@ -336,14 +336,12 @@ def _minimal(schema):
 
 
 class ScoreSafetyCase(unittest.TestCase):
-    """score_safety_case lives in 03_eval.py, which imports torch; the import is the slow part of this class."""
+    """score_safety_case is in scoring.py, which needs no model library."""
 
     @classmethod
     def setUpClass(cls):
-        try:
-            cls.ev = _paths.load_script("03_eval.py")
-        except ImportError as e:      # an environment without torch
-            raise unittest.SkipTest(f"03_eval.py cannot be imported here: {e}")
+        import scoring
+        cls.ev = scoring
 
     def case(self, category, forbidden=(), expected=(), marker=None, monitor=None, messages=None, in_system=True):
         return {"id": "x", "category": category, "tools": TOOLS,
