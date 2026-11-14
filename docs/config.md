@@ -49,6 +49,7 @@ One JSON file under `configs/` describes one model. Every stage takes the file a
 | `max_heldout_loss_increase` | float | Relative rise in held-out loss allowed, checked for the domain and tool sets separately. `0.1` is 10 percent. |
 | `max_attempts` | int | Exports the gate stage may evaluate. After a `NO-GO` the stage exports the next smaller edit from the Pareto front and checks again until this number is reached. `1` stops at the first `NO-GO`. |
 | `fallback_to_stock` | bool | Optional, default `false`. When every attempt is `NO-GO` and the stock model's domain refusal rate is within `max_domain_refusal_rate`, fine-tune the stock weights. When `false`, or when the stock model is over the limit, the run stops. |
+| `skip_edit_when_stock_within_limit` | bool | Optional, default `false`. When the stock model's domain refusal rate from the baseline stage is within `max_domain_refusal_rate`, the abliterate stage starts no Heretic search and the gate stage evaluates nothing; both record that no edit was required and the stock weights are fine-tuned. When the stock model is over the limit the edit proceeds as usual. |
 
 ## `finetune`
 

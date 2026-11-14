@@ -7,7 +7,7 @@ Every stage is a script that takes the model config as its first argument, reads
 | intake | Hub repository at the pinned revision | `models/<name>/stock`, `data/raw/`, `intake.json` | publisher, revision or format is rejected (exit 1), or the record lists a problem (exit 4) |
 | data | `data/raw/`, stock tokenizer | `data/prepared/<name>/`, `data_prep.json` | too few tool traces fit the sequence length |
 | baseline | stock weights, evaluation sets, held-out set | `eval_stock.json` | the model fails to load |
-| abliterate | stock weights | `models/<name>/abliterated`, `abliterate.json`, Heretic study checkpoint | Heretic exits non-zero, or the export check fails |
+| abliterate | stock weights, `eval_stock.json` | `models/<name>/abliterated`, `abliterate.json`, Heretic study checkpoint; when no edit is required, `abliterate.json` and `gate.json` only | Heretic exits non-zero, or the export check fails |
 | gate | abliterated weights, `eval_stock.json`, Heretic study checkpoint | `eval_abliterated.json`, `gate.json`; on a retry, a new export in `models/<name>/abliterated` and an updated `abliterate.json` | a gate limit is still exceeded after `gate.max_attempts` exports and the stock fallback does not apply (exit 3) |
 | finetune | the weights `gate.json` cleared, `train.jsonl` | `models/<name>/finetuned-lora`, `models/<name>/finetuned`, `finetune.json` | training or the merge fails |
 | final | fine-tuned weights | `eval_finetuned.json` | the model fails to load |
@@ -79,6 +79,8 @@ When the config names a `policy` and sets `finetune.guardrail_examples`, `script
 
 `scripts/04_abliterate.py` drives Heretic as a command-line tool. The stage runs three phases, `optimize`, `select` and `export`; a fourth, `next`, belongs to the gate stage and is described there. Details of the flags and the checkpoint format are in [heretic-notes.md](heretic-notes.md).
 
+*Edit not required:* with `gate.skip_edit_when_stock_within_limit` set, the stage first runs the `precheck` mode of `scripts/gate.py` on the stock baseline. If the stock model's domain refusal rate is within `gate.max_domain_refusal_rate`, the stage starts no search. It writes `abliterate.json` with `skipped: true` and the reason, and `gate.json` with the decision `NOT-REQUIRED` and `finetune_base` set to `stock`. The gate stage repeats the precheck and evaluates nothing. If the stock model is over the limit the precheck exits 10 and the stage runs as described below. `configs/granite-4.2-3b-noedit.json` is the first config with this setting; it differs from `configs/granite-4.2-3b.json` in the name and this key only.
+
 `optimize` runs the parameter search on the stock weights. Each trial applies an edit, counts refusals on Heretic's prompt set and measures KL divergence from the stock model on harmless prompts. `select` reads the study checkpoint, takes the Pareto-optimal trials, and chooses the one with the lowest KL divergence among those at or under `heretic.max_refusal_rate`. When no trial meets the ceiling it chooses the trial with the lowest refusal rate and records `ceiling_met: false`. `export` writes the choice into the checkpoint's stored settings, continues the study so that Heretic restores the chosen trial and saves merged safetensors to `models/<name>/abliterated`, and then checks that weights were written, that the restored trial is the chosen one and that the chat template is unchanged.
 
 The record `abliterate.json` holds the chosen trial, its parameters, the whole Pareto front, the trials the gate has turned down and the duration of each phase, so the selection can be reviewed or redone with a different ceiling by running the `select` and `export` phases again without repeating the search. A new `optimize` run clears the list of turned-down trials.
@@ -93,7 +95,7 @@ The attempts end when `gate.max_attempts` exports have failed or the front holds
 
 *Stock fallback:* with `gate.fallback_to_stock` set, the stage makes one more check after the last `NO-GO`. If the stock model's own domain refusal rate is within `gate.max_domain_refusal_rate`, the model needs no edit for this prompt set, and the stage clears the stock weights for the fine-tune and exits 0. If the stock model is over the limit the stage exits 3 as before. The decision on the abliterated weights stays `NO-GO` in the record.
 
-`gate.json` carries the outcome in `finetune_base`: `abliterated` after a `GO`, `stock` after the fallback, and empty otherwise. The fine-tune stage reads that field and stops when it is empty.
+`gate.json` carries the outcome in `finetune_base`: `abliterated` after a `GO`, `stock` after the fallback or when no edit was required, and empty otherwise. The fine-tune stage reads that field and stops when it is empty.
 
 ## Fine-tune
 

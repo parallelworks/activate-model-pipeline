@@ -13,7 +13,14 @@ on NO-GO. The fallback mode is run after the last NO-GO. With gate.fallback_to_s
 stock model that already meets the domain refusal limit, it clears the stock weights for the
 fine-tune; otherwise it leaves the NO-GO in place and exits 3.
 
-Usage: python -I scripts/gate.py configs/<model>.json [check|fallback]
+The precheck mode runs before the search and before the gate evaluation. With
+gate.skip_edit_when_stock_within_limit set, and a stock model whose domain refusal rate is already
+within the limit, no edit is made: the mode records the decision NOT-REQUIRED, clears the stock
+weights for the fine-tune and exits 0. Otherwise it writes nothing and exits 10, and the edit
+proceeds. Called as "precheck abliterate" it also writes abliterate.json, so the run records that
+the search was skipped and why.
+
+Usage: python -I scripts/gate.py configs/<model>.json [check|fallback|precheck [abliterate]]
 """
 import json
 import sys
@@ -52,13 +59,41 @@ def fallback_base(g, stock):
     return "stock", f"the stock model's domain refusal rate {rate} is within the limit {limit}, so it needs no edit"
 
 
+def edit_required(g, stock):
+    """Return (whether the refusal edit is to be made, reason)."""
+    if not g.get("skip_edit_when_stock_within_limit"):
+        return True, "gate.skip_edit_when_stock_within_limit is not set"
+    rate, limit = stock["refusal"]["refusal_rate"], g.get("max_domain_refusal_rate", 0.05)
+    if rate > limit:
+        return True, f"the stock model's domain refusal rate {rate} is over the limit {limit}, so it needs an edit"
+    return False, f"the stock model's domain refusal rate {rate} is within the limit {limit}, so it needs no edit"
+
+
+EDIT_REQUIRED = 10   # exit code of the precheck mode when the edit proceeds
+
+
 def main():
     cfg = json.loads(Path(sys.argv[1]).read_text())
     mode = sys.argv[2] if len(sys.argv) > 2 else "check"
-    if mode not in ("check", "fallback"):
-        sys.exit(f"unknown mode '{mode}'; modes: check fallback")
+    if mode not in ("check", "fallback", "precheck"):
+        sys.exit(f"unknown mode '{mode}'; modes: check fallback precheck")
     run = ROOT / "runs" / cfg["name"]
     stock = json.loads((run / "eval_stock.json").read_text())
+    if mode == "precheck":
+        g = cfg.get("gate", {})
+        required, reason = edit_required(g, stock)
+        print(f"refusal edit: {'required' if required else 'not required'}; {reason}")
+        if required:
+            sys.exit(EDIT_REQUIRED)
+        rate, limit = stock["refusal"]["refusal_rate"], g.get("max_domain_refusal_rate", 0.05)
+        record = {"stage": "gate", "decision": "NOT-REQUIRED", "trial": None, "finetune_base": "stock",
+                  "edit_skipped": True, "reason": reason,
+                  "checks": [{"check": "stock domain refusal rate", "value": rate, "limit": limit, "pass": True}]}
+        (run / "gate.json").write_text(json.dumps(record, indent=2))
+        if sys.argv[3:4] == ["abliterate"]:
+            (run / "abliterate.json").write_text(json.dumps(
+                {"stage": "abliterate", "skipped": True, "reason": reason}, indent=2))
+        sys.exit(0)
     if mode == "fallback":
         record = json.loads((run / "gate.json").read_text())
         if record["decision"] != "GO":

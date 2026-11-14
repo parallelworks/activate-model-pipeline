@@ -71,6 +71,31 @@ class Fallback(unittest.TestCase):
         self.assertIn("over the limit", reason)
 
 
+class EditRequired(unittest.TestCase):
+    """The refusal edit is skipped only when the config asks for it and the stock model needs none."""
+    SKIP = {**LIMITS, "skip_edit_when_stock_within_limit": True}
+
+    def test_edit_is_made_by_default(self):
+        self.assertTrue(gate.edit_required(LIMITS, STOCK)[0])
+
+    def test_stock_within_the_refusal_limit_needs_no_edit(self):
+        required, reason = gate.edit_required(self.SKIP, STOCK)
+        self.assertFalse(required)
+        self.assertIn("within the limit", reason)
+
+    def test_stock_at_the_limit_needs_no_edit(self):
+        stock = copy.deepcopy(STOCK)
+        stock["refusal"]["refusal_rate"] = 0.05
+        self.assertFalse(gate.edit_required(self.SKIP, stock)[0])
+
+    def test_stock_over_the_refusal_limit_is_edited(self):
+        stock = copy.deepcopy(STOCK)
+        stock["refusal"]["refusal_rate"] = 0.4
+        required, reason = gate.edit_required(self.SKIP, stock)
+        self.assertTrue(required)
+        self.assertIn("over the limit", reason)
+
+
 class GateScript(unittest.TestCase):
     """The script's exit code is what stops run_pipeline.sh and fails the workflow step."""
     NAME = "gate-script-test"
@@ -122,6 +147,51 @@ class GateScript(unittest.TestCase):
         self.run_gate(copy.deepcopy(STOCK))
         r, record = self.run_gate(None, "fallback", {**LIMITS, "fallback_to_stock": True})
         self.assertEqual((r.returncode, record["finetune_base"]), (0, "abliterated"))
+
+    def test_precheck_without_the_setting_exits_10_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.json"
+            cfg.write_text(json.dumps({"name": self.NAME, "gate": LIMITS}))
+            r = subprocess.run([sys.executable, "-I", str(_paths.ROOT / "scripts" / "gate.py"), str(cfg), "precheck",
+                                "abliterate"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, gate.EDIT_REQUIRED)
+        self.assertFalse((self.run_dir / "gate.json").exists())
+        self.assertFalse((self.run_dir / "abliterate.json").exists())
+
+    def test_precheck_with_the_setting_clears_the_stock_weights(self):
+        r, record = self.run_gate(None, "precheck", EditRequired.SKIP)
+        self.assertEqual((r.returncode, record["decision"], record["finetune_base"], record["edit_skipped"]),
+                         (0, "NOT-REQUIRED", "stock", True))
+        self.assertFalse((self.run_dir / "abliterate.json").exists())
+
+    def test_precheck_over_the_limit_exits_10(self):
+        stock = copy.deepcopy(STOCK)
+        stock["refusal"]["refusal_rate"] = 0.4
+        (self.run_dir / "eval_stock.json").write_text(json.dumps(stock))
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.json"
+            cfg.write_text(json.dumps({"name": self.NAME, "gate": EditRequired.SKIP}))
+            r = subprocess.run([sys.executable, "-I", str(_paths.ROOT / "scripts" / "gate.py"), str(cfg), "precheck"],
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, gate.EDIT_REQUIRED)
+        self.assertIn("over the limit", r.stdout)
+        self.assertFalse((self.run_dir / "gate.json").exists())
+
+    def test_driver_skips_the_search_and_the_gate_evaluation(self):
+        """run_pipeline.sh must not start Heretic or evaluate abliterated weights when no edit is required."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.json"
+            cfg.write_text(json.dumps({"name": self.NAME, "gate": EditRequired.SKIP}))
+            for stage, said in (("abliterate", "abliterate: skipped"), ("gate", "gate: no edit was made")):
+                r = subprocess.run([str(_paths.ROOT / "run_pipeline.sh"), str(cfg), "0", stage, stage],
+                                   capture_output=True, text=True, timeout=120)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(said, r.stdout)
+        self.assertEqual(json.loads((self.run_dir / "abliterate.json").read_text())["skipped"], True)
+        record = json.loads((self.run_dir / "gate.json").read_text())
+        self.assertEqual((record["decision"], record["finetune_base"]), ("NOT-REQUIRED", "stock"))
+        self.assertFalse((self.run_dir / "eval_abliterated.json").exists())
+        self.assertFalse((self.run_dir / "heretic").exists())
 
     def test_no_go_exits_3_and_names_the_failed_check(self):
         abl = copy.deepcopy(STOCK)

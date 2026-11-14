@@ -13,6 +13,10 @@
 # (exit 3), or with gate.fallback_to_stock it fine-tunes the stock weights if they already meet
 # the domain refusal limit.
 #
+# With gate.skip_edit_when_stock_within_limit the abliterate and gate stages first check the stock
+# baseline. When the stock model already meets the domain refusal limit they make no edit, record
+# that decision and clear the stock weights for the fine-tune.
+#
 # The release stage compares the fine-tuned weights with the stock baseline against the fixed
 # limits in the config's release block. On ACCEPT it signs the weights and an evidence bundle; on
 # REJECT it leaves the weights unsigned and the run stops (exit 4). The monitor stage is the check
@@ -48,13 +52,26 @@ stage() {
 stage intake     && $H scripts/01_intake.py "$CFG"
 stage data       && $H scripts/02_prepare_data.py "$CFG"
 stage baseline   && $H scripts/03_eval.py "$CFG" --model-dir "$M/stock" --label stock
-stage abliterate && $H scripts/04_abliterate.py "$CFG" all
+edit_required() {
+  # 0 when the refusal edit is to be made, 1 when the config and the stock baseline say to skip it.
+  # The skip decision is written to gate.json, and to abliterate.json when $1 is "abliterate".
+  local rc=0
+  $H scripts/gate.py "$CFG" precheck ${1:+"$1"} || rc=$?
+  if [ "$rc" -eq 0 ]; then return 1; fi
+  if [ "$rc" -eq 10 ]; then return 0; fi
+  echo "precheck failed with exit $rc"; exit "$rc"
+}
+abliterate() {
+  if edit_required abliterate; then $H scripts/04_abliterate.py "$CFG" all; else echo "abliterate: skipped, no edit is required"; fi
+}
+stage abliterate && abliterate
 gate() {
   # Evaluate the exported weights. On NO-GO, export the next smaller edit from the Pareto front
   # and evaluate again, up to gate.max_attempts exports in total. After the last NO-GO the
   # fallback mode of gate.py decides whether the stock weights may be fine-tuned (exit 0) or
   # the run stops (exit 3).
   local attempts rc i
+  if ! edit_required; then echo "gate: no edit was made, the stock weights are cleared for the fine-tune"; return 0; fi
   attempts="$($H -c 'import json,sys; print(json.load(open(sys.argv[1])).get("gate", {}).get("max_attempts", 1))' "$CFG")"
   for ((i = 1; ; i++)); do
     $H scripts/03_eval.py "$CFG" --model-dir "$M/abliterated" --label abliterated

@@ -98,7 +98,9 @@ def main():
         if prep.get("canaries"):
             extra += f", {t.get('canary', 0)} canary records for {prep['canaries']['count']} canaries"
         lines += [f"Training set: {t['total']} conversations, {t['tools']} tool traces ({t['tool_fraction']:.0%}){extra}.", ""]
-    if abl:
+    if abl and abl.get("skipped"):
+        lines += [f"Abliteration: skipped; {abl['reason']}.", ""]
+    elif abl:
         # Heretic reports its refusal score as a rate between 0 and 1 over its own prompt set.
         def scores(row):
             return ", ".join(f"{k} {v:.0%}" if "refus" in k.lower() else f"{k} {v:.4f}" for k, v in row["scores"].items())
@@ -116,7 +118,10 @@ def main():
             lines += [f"- Gate turned down trial {a['trial']} ({scores(by_trial[a['trial']])}): {why}.{got}"]
         if abl.get("gate_rejections"):
             lines.append("")
-    if gate:
+    if gate and gate.get("edit_skipped"):
+        lines += [f"Gate: {gate['decision']}, no refusal edit was made; weights cleared for the fine-tune: "
+                  f"{gate.get('finetune_base') or 'none'}.", ""]
+    elif gate:
         failed = [c["check"] for c in gate.get("checks", []) if not c.get("pass")]
         lines += [f"Gate on the abliterated weights"
                   + (f" (trial {gate['trial']})" if gate.get("trial") is not None else "")

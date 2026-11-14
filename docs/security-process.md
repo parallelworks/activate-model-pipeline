@@ -23,7 +23,7 @@ Four rules shape the stages.
 | Scan downloaded files with two independent scanners | intake | planned |
 | Pin and hash the training datasets | intake, data | implemented |
 | Measure the base before changing it | baseline | implemented |
-| Leave the base unedited when its refusal rate on the target prompts is already within the limit | gate fallback | implemented after the search; skipping the search is planned |
+| Leave the base unedited when its refusal rate on the target prompts is already within the limit | abliterate and gate (`gate.skip_edit_when_stock_within_limit`), gate fallback | implemented |
 | Treat a refusal edit as a measured change and stop when tool calling is lost | abliterate, gate | implemented |
 | Write the agent policy down as a versioned file | `policies/` | implemented |
 | Add training examples that teach the policy | data (`scripts/guardrails.py`) | implemented |

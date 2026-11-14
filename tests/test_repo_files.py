@@ -31,10 +31,11 @@ class Configs(unittest.TestCase):
                 self.assertIn(cfg["tool_call_format"], ("granite_xml", "hermes_json"))
                 self.assertTrue(0 <= cfg["heretic"]["max_refusal_rate"] <= 1)
                 self.assertTrue(0 < cfg["finetune"]["tool_trace_fraction"] < 1)
-                self.assertEqual(set(cfg["gate"]) - {"fallback_to_stock"},
+                self.assertEqual(set(cfg["gate"]) - {"fallback_to_stock", "skip_edit_when_stock_within_limit"},
                                  {"max_tool_case_drop", "max_schema_invalid", "max_attempts",
                                   "max_domain_refusal_rate", "max_heldout_loss_increase"})
                 self.assertIsInstance(cfg["gate"].get("fallback_to_stock", False), bool)
+                self.assertIsInstance(cfg["gate"].get("skip_edit_when_stock_within_limit", False), bool)
                 self.assertIsInstance(cfg["gate"]["max_attempts"], int)
                 self.assertGreaterEqual(cfg["gate"]["max_attempts"], 1)
 

@@ -53,7 +53,7 @@ Keep `policy` pointing at `policies/agent-tool-policy.json`, or at a new policy 
 ./run_pipeline.sh configs/<name>.json 0 baseline baseline
 ```
 
-The baseline answers two questions. If the stock model's domain refusal rate is within `gate.max_domain_refusal_rate`, abliteration is not needed for this model and prompt set. Set `gate.fallback_to_stock` so that the fine-tune uses the stock weights when no Heretic trial passes the gate. If the stock model fails many tool cases, read the failed items in `eval_stock.json` to separate a parser mismatch from a model weakness before continuing.
+The baseline answers two questions. If the stock model's domain refusal rate is within `gate.max_domain_refusal_rate`, abliteration is not needed for this model and prompt set. Set `gate.skip_edit_when_stock_within_limit` to leave the model unedited and fine-tune the stock weights, or set `gate.fallback_to_stock` to run the search anyway and fall back to the stock weights when no Heretic trial passes the gate. If the stock model fails many tool cases, read the failed items in `eval_stock.json` to separate a parser mismatch from a model weakness before continuing.
 
 ## 8. Run the remaining stages
 
