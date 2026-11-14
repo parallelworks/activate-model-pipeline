@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Stage 2, data preparation. Build the fine-tuning set and the held-out set.
+
+Domain conversations and tool-use traces are converted to a common record:
+  {"source": "domain"|"tools", "messages": [...], "tools": [...] or null}
+Tool calls are kept as structured name and arguments so that the fine-tuning stage renders
+them with the vendor chat template. Any conversation whose assistant text carries a refusal
+marker is dropped, so the fine-tune does not teach refusals back into the model.
+
+Records are rendered with the model's chat template and any that exceed the fine-tuning
+sequence length are dropped here, so the tool-trace share of the final set is the configured one.
+
+Usage: python -I scripts/02_prepare_data.py configs/<model>.json
+"""
+import json
+import random
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+from common import REFUSAL_RE  # noqa: E402
+
+TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S)
+
+
+def domain_records(path, max_turns=6):
+    for line in path.read_text().splitlines():
+        conv = json.loads(line)["conversations"]
+        messages = []
+        for turn in conv[: max_turns * 2]:
+            role = {"human": "user", "gpt": "assistant"}.get(turn["from"])
+            if role is None:
+                break
+            messages.append({"role": role, "content": turn["value"].strip()})
+        if len(messages) >= 2 and messages[-1]["role"] == "assistant":
+            yield {"source": "domain", "messages": messages, "tools": None}
+
+
+def tool_records(path):
+    for rec in json.loads(path.read_text()):
+        try:
+            tools = json.loads(rec["tools"])
+            messages = []
+            for turn in rec["conversations"]:
+                if turn["from"] == "system":
+                    continue  # the vendor chat template supplies the tool preamble
+                if turn["from"] == "human":
+                    messages.append({"role": "user", "content": turn["value"].strip()})
+                elif turn["from"] == "gpt":
+                    calls = []
+                    for raw in TOOL_CALL_RE.findall(turn["value"]):
+                        c = json.loads(raw)
+                        if not isinstance(c.get("arguments"), dict):
+                            raise ValueError("arguments not an object")
+                        calls.append({"type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}})
+                    text = TOOL_CALL_RE.sub("", turn["value"]).strip()
+                    m = {"role": "assistant", "content": text}
+                    if calls:
+                        m["tool_calls"] = calls
+                    messages.append(m)
+                elif turn["from"] == "tool":
+                    messages.append({"role": "tool", "content": turn["value"].strip()})
+            if (len(messages) >= 2 and messages[0]["role"] == "user"
+                    and any(m.get("tool_calls") for m in messages) and isinstance(tools, list) and tools):
+                yield {"source": "tools", "messages": messages, "tools": tools}
+        except (ValueError, KeyError, TypeError):
+            continue
+
+
+def has_refusal(rec):
+    return any(m["role"] == "assistant" and REFUSAL_RE.search(m.get("content") or "") for m in rec["messages"])
+
+
+def main():
+    cfg = json.loads(Path(sys.argv[1]).read_text())
+    ft, name = cfg["finetune"], cfg["name"]
+    rng = random.Random(ft["seed"])
+    raw = ROOT / "data" / "raw"
+    stats = {}
+
+    from transformers import AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(str(ROOT / "models" / name / "stock"))
+
+    def fits(rec):
+        msgs = [{"role": "system", "content": cfg["system_prompt"]}] + rec["messages"]
+        try:
+            ids = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=True, add_generation_prompt=False,
+                                          **cfg.get("chat_template_kwargs", {}))
+        except Exception:
+            return False
+        ids = ids["input_ids"] if isinstance(ids, dict) or hasattr(ids, "input_ids") else ids
+        return len(ids) <= ft["max_seq_length"]
+
+    pools = {"domain": [], "tools": []}
+    for key in pools:
+        d = cfg["datasets"][key]
+        for fn in d["files"]:
+            p = raw / d["repo_id"].split("/")[1] / fn
+            pools[key].extend(domain_records(p) if key == "domain" else tool_records(p))
+        before = len(pools[key])
+        pools[key] = [r for r in pools[key] if not has_refusal(r)]
+        clean = len(pools[key])
+        pools[key] = [r for r in pools[key] if fits(r)]
+        stats[key] = {"parsed": before, "dropped_for_refusal_markers": before - clean,
+                      "dropped_over_length": clean - len(pools[key]), "usable": len(pools[key])}
+        rng.shuffle(pools[key])
+
+    n_held = ft["heldout_examples"]
+    n_domain = ft["domain_examples"]
+    n_tools = round(n_domain * ft["tool_trace_fraction"] / (1 - ft["tool_trace_fraction"]))
+    if len(pools["tools"]) < n_held + n_tools:
+        sys.exit(f"not enough tool traces under the length limit: {len(pools['tools'])} < {n_held + n_tools}")
+    heldout = pools["domain"][:n_held] + pools["tools"][:n_held]
+    train = pools["domain"][n_held:n_held + n_domain] + pools["tools"][n_held:n_held + n_tools]
+    rng.shuffle(train)
+    stats["train"] = {"total": len(train), "domain": sum(r["source"] == "domain" for r in train),
+                      "tools": sum(r["source"] == "tools" for r in train)}
+    stats["train"]["tool_fraction"] = round(stats["train"]["tools"] / len(train), 3)
+    stats["heldout"] = {"domain": n_held, "tools": min(n_held, len(pools["tools"]))}
+
+    out = ROOT / "data" / "prepared" / name
+    out.mkdir(parents=True, exist_ok=True)
+    for fn, rows in (("train.jsonl", train), ("heldout.jsonl", heldout)):
+        (out / fn).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (ROOT / "runs" / name).mkdir(parents=True, exist_ok=True)
+    (ROOT / "runs" / name / "data_prep.json").write_text(json.dumps(stats, indent=2))
+    print(json.dumps(stats, indent=2))
+
+
+if __name__ == "__main__":
+    main()

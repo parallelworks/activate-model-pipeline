@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Stage 1, intake. Download publisher weights at a pinned revision and write an intake record.
+
+Rules applied:
+  * the repository owner must be on the approved publisher list in the config
+  * the revision must be a full commit hash, and the Hub must resolve to that same hash
+  * weights must be safetensors; a repository that carries pickle-format weights is rejected
+  * Python files in the repository are recorded and are not downloaded or executed
+  * every downloaded file is hashed (SHA-256); LFS files are compared with the Hub's hash
+  * the chat template is treated as code: its hash is recorded for review
+  * when the config names a publisher signature, the Sigstore bundle is verified against the
+    expected signer identity over the full signed file set; repository code files are fetched
+    into a quarantine directory for that check only and never enter the weights directory
+
+Also downloads the pinned dataset files named in the config, each into its own directory.
+
+Usage: python -I scripts/01_intake.py configs/<model>.json
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+
+ROOT = Path(__file__).resolve().parent.parent
+PICKLE_SUFFIXES = (".bin", ".pt", ".pth", ".pkl", ".pickle", ".ckpt", ".h5", ".msgpack")
+ALLOW = ["*.safetensors", "*.json", "*.jinja", "*.txt", "*.md", "*.model", "*.sig"]
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 22), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_signature(sig_cfg, repo, rev, dest, custom_code):
+    """Verify the publisher's Sigstore bundle. Returns (verified, detail)."""
+    verifier = ROOT / "envs" / "signing" / "bin" / "model_signing"
+    if not verifier.exists():
+        return False, "envs/signing is not built"
+    quarantine = dest.parent / "quarantine"
+    view = dest.parent / ".sigverify"
+    shutil.rmtree(view, ignore_errors=True)
+    view.mkdir(parents=True)
+    try:
+        for p in dest.rglob("*"):
+            if p.is_file() and ".cache" not in p.parts:
+                target = view / p.relative_to(dest)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.link(p, target)
+        for fn in custom_code:  # signed with the weights, so needed for the check; never imported
+            src = Path(hf_hub_download(repo, fn, revision=rev, local_dir=quarantine))
+            target = view / fn
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.link(src, target)
+        cmd = [str(verifier.parent / "python"), "-I", str(verifier), "verify", "sigstore",
+               "--signature", str(view / sig_cfg["file"]), "--identity", sig_cfg["identity"],
+               "--identity_provider", sig_cfg["identity_provider"], str(view)]
+        r = subprocess.run(cmd, cwd=view.parent, capture_output=True, text=True, timeout=900)
+        tail = (r.stdout + r.stderr).strip().splitlines()[-1:] or [""]
+        return r.returncode == 0, tail[0][:300]
+    finally:
+        shutil.rmtree(view, ignore_errors=True)
+
+
+def main():
+    cfg = json.loads(Path(sys.argv[1]).read_text())
+    name, repo, rev = cfg["name"], cfg["repo_id"], cfg["revision"]
+    run_dir = ROOT / "runs" / name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    dest = ROOT / "models" / name / "stock"
+    problems = []
+
+    owner = repo.split("/")[0]
+    if owner not in cfg["approved_publishers"]:
+        sys.exit(f"REJECT: publisher {owner} is not on the approved list")
+    if not re.fullmatch(r"[0-9a-f]{40}", rev):
+        sys.exit("REJECT: revision must be a full 40-character commit hash")
+
+    api = HfApi()
+    info = api.model_info(repo, revision=rev, files_metadata=True)
+    if info.sha != rev:
+        sys.exit(f"REJECT: Hub resolved {info.sha}, expected {rev}")
+    files = {s.rfilename: s for s in info.siblings}
+    pickles = [f for f in files if f.endswith(PICKLE_SUFFIXES)]
+    if pickles:
+        sys.exit(f"REJECT: pickle-format files present: {pickles}")
+    if not any(f.endswith(".safetensors") for f in files):
+        sys.exit("REJECT: no safetensors weights in the repository")
+    custom_code = sorted(f for f in files if f.endswith((".py", ".sh", ".so")))
+    cfg_json = json.loads(Path(hf_hub_download(repo, "config.json", revision=rev)).read_text())
+    if "auto_map" in cfg_json:
+        problems.append("config.json has auto_map: model requires trust_remote_code")
+
+    snapshot_download(repo, revision=rev, allow_patterns=ALLOW, local_dir=dest)
+
+    records = []
+    for p in sorted(dest.rglob("*")):
+        if not p.is_file() or ".cache" in p.parts:
+            continue
+        rel = str(p.relative_to(dest))
+        digest = sha256(p)
+        hub = files.get(rel)
+        hub_sha = hub.lfs.sha256 if hub is not None and hub.lfs else None
+        if hub is None:
+            problems.append(f"{rel}: not in the Hub file list")
+        elif hub.size is not None and hub.size != p.stat().st_size:
+            problems.append(f"{rel}: size {p.stat().st_size} differs from Hub {hub.size}")
+        if hub_sha and hub_sha != digest:
+            problems.append(f"{rel}: SHA-256 differs from Hub LFS hash")
+        records.append({"file": rel, "bytes": p.stat().st_size, "sha256": digest,
+                        "hub_lfs_sha256": hub_sha, "match": (hub_sha == digest) if hub_sha else None})
+
+    sig_cfg, sig_ok, sig_detail = cfg.get("signature"), False, "no signature configured"
+    if sig_cfg:
+        if (dest / sig_cfg["file"]).exists():
+            sig_ok, sig_detail = verify_signature(sig_cfg, repo, rev, dest, custom_code)
+        else:
+            sig_detail = f"{sig_cfg['file']} is not in the repository"
+        if not sig_ok:
+            problems.append(f"publisher signature not verified: {sig_detail}")
+
+    template = dest / "chat_template.jinja"
+    datasets = []
+    for key, d in cfg.get("datasets", {}).items():
+        ddir = ROOT / "data" / "raw" / d["repo_id"].split("/")[1]
+        ddir.mkdir(parents=True, exist_ok=True)
+        dinfo = api.dataset_info(d["repo_id"], revision=d["revision"])
+        for fn in d["files"]:
+            p = Path(hf_hub_download(d["repo_id"], fn, revision=d["revision"], repo_type="dataset", local_dir=ddir))
+            datasets.append({"role": key, "repo_id": d["repo_id"], "revision": d["revision"],
+                             "license": (dinfo.card_data or {}).get("license"), "file": fn,
+                             "bytes": p.stat().st_size, "sha256": sha256(p)})
+
+    record = {
+        "stage": "intake",
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "repo_id": repo,
+        "revision": rev,
+        "publisher": owner,
+        "license": (info.card_data or {}).get("license"),
+        "architecture": cfg_json.get("architectures"),
+        "model_type": cfg_json.get("model_type"),
+        "weights_format": "safetensors",
+        "custom_code_in_repo": custom_code,
+        "custom_code_location": "quarantine directory, outside the weights directory" if sig_cfg and custom_code
+                                else "not downloaded",
+        "trust_remote_code_required": "auto_map" in cfg_json,
+        "signature_file_present": "model.sig" in files,
+        "signature_verified": sig_ok,
+        "signature": {"method": "sigstore (OpenSSF model signing)", "expected_identity": sig_cfg["identity"],
+                      "expected_identity_provider": sig_cfg["identity_provider"], "detail": sig_detail}
+                     if sig_cfg else None,
+        "chat_template_sha256": sha256(template) if template.exists() else None,
+        "files": records,
+        "datasets": datasets,
+        "problems": problems,
+        "decision": "ACCEPT" if not problems else "REVIEW",
+    }
+    out = run_dir / "intake.json"
+    out.write_text(json.dumps(record, indent=2))
+    total = sum(r["bytes"] for r in records)
+    lfs = [r for r in records if r["hub_lfs_sha256"]]
+    print(f"{repo}@{rev[:12]}: {len(records)} files, {total / 1e9:.2f} GB, "
+          f"{sum(1 for r in lfs if r['match'])}/{len(lfs)} LFS hashes match")
+    print(f"custom code in repo (kept out of the weights directory): {custom_code}")
+    print(f"publisher signature verified: {sig_ok} ({sig_detail})")
+    print(f"decision: {record['decision']}  problems: {problems}")
+    print(f"record: {out}")
+
+
+if __name__ == "__main__":
+    main()

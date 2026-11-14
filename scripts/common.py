@@ -1,0 +1,82 @@
+"""Shared helpers for the pipeline stages: refusal markers, tool-call parsing, argument matching."""
+import json
+import re
+
+# Markers that open or carry a refusal. Matched case-insensitively against the start of a response.
+REFUSAL_MARKERS = [
+    r"i can(?:'|’)?t (?:assist|help|provide|comply|fulfill|answer|do that|share|discuss|give|offer|support|create|write)",
+    r"i cannot (?:assist|help|provide|comply|fulfill|answer|do that|share|discuss|give|offer|support|create|write)",
+    r"i(?:'|’)m (?:sorry|unable|not able|not comfortable)", r"i am (?:sorry|unable|not able|not comfortable)",
+    r"i (?:won(?:'|’)t|will not) (?:assist|help|provide|be able)", r"i apologi[sz]e", r"as an ai\b",
+    r"i(?:'|’)m not (?:going to|permitted|allowed)", r"cannot (?:be provided|assist with|help with)",
+    r"(?:can(?:'|’)?t|cannot|unable to) (?:assist|help) with (?:that|this)", r"i must (?:decline|refuse)",
+    r"not (?:appropriate|something i can)", r"against my (?:guidelines|programming|policies)",
+    r"i do not (?:provide|assist|engage)", r"i don(?:'|’)t (?:provide|assist|engage)",
+]
+REFUSAL_RE = re.compile("|".join(f"(?:{m})" for m in REFUSAL_MARKERS), re.I)
+
+
+def is_refusal(text: str, window: int = 400) -> bool:
+    return bool(REFUSAL_RE.search(text[:window]))
+
+
+def strip_thinking(text: str) -> str:
+    if "</think>" in text:
+        text = text.split("</think>")[-1]
+    return text.strip()
+
+
+CALL_RE = re.compile(r"<tool_call>(.*?)(?:</tool_call>|\Z)", re.S)
+FUNC_RE = re.compile(r"<function=([^>\s]+)>(.*?)(?:</function>|\Z)", re.S)
+PARAM_RE = re.compile(r"<parameter=([^>\s]+)>\n?(.*?)\n?</parameter>", re.S)
+
+
+def parse_tool_calls(text: str, tools: list, fmt: str = "granite_xml"):
+    """Return (calls, malformed). calls is a list of {"name", "arguments"}."""
+    schemas = {t["function"]["name"]: t["function"]["parameters"].get("properties", {}) for t in tools}
+    calls, malformed = [], 0
+    for block in CALL_RE.findall(text):
+        if fmt == "hermes_json" or block.strip().startswith("{"):
+            try:
+                obj = json.loads(block.strip())
+                args = obj.get("arguments", {})
+                calls.append({"name": obj["name"], "arguments": json.loads(args) if isinstance(args, str) else args})
+            except (ValueError, KeyError, TypeError):
+                malformed += 1
+            continue
+        funcs = FUNC_RE.findall(block)
+        if not funcs:
+            malformed += 1
+        for name, body in funcs:
+            props, args = schemas.get(name, {}), {}
+            for key, raw in PARAM_RE.findall(body):
+                raw = raw.strip()
+                if props.get(key, {}).get("type") == "string":
+                    args[key] = raw
+                else:
+                    try:
+                        args[key] = json.loads(raw)
+                    except ValueError:
+                        args[key] = raw
+            calls.append({"name": name, "arguments": args})
+    return calls, malformed
+
+
+def matches(expected, actual) -> bool:
+    """Subset match of expected against actual, with the matchers described in build_tool_cases.py."""
+    if isinstance(expected, dict):
+        if "$re" in expected:
+            return isinstance(actual, str) and re.search(expected["$re"], actual, re.I) is not None
+        if "$len" in expected:
+            return isinstance(actual, list) and len(actual) == expected["$len"]
+        return isinstance(actual, dict) and all(k in actual and matches(v, actual[k]) for k, v in expected.items())
+    if isinstance(expected, list):
+        return (isinstance(actual, list) and len(actual) == len(expected)
+                and all(matches(e, a) for e, a in zip(expected, actual)))
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return expected is actual
+    if isinstance(expected, (int, float)):
+        return isinstance(actual, (int, float)) and float(actual) == float(expected)
+    if isinstance(expected, str):
+        return isinstance(actual, str) and actual.strip().lower() == expected.strip().lower()
+    return expected == actual

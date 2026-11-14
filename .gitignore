@@ -1,0 +1,13 @@
+# stage environments (rebuilt from envs/*.lock.txt by setup_envs.sh)
+envs/*/
+# weights, datasets, run records and logs stay on the resource
+models/
+data/
+runs/
+logs/
+unsloth_compiled_cache/
+__pycache__/
+*.pyc
+# site-specific workflow inputs stay local; inputs.example.json is the template
+inputs.*.json
+!inputs.example.json

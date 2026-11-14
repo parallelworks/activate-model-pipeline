@@ -1,0 +1,152 @@
+permissions:
+  - '*'
+
+# Open weight model pipeline: intake, baseline evaluation, Heretic abliteration,
+# gate, Unsloth fine-tune, final evaluation, report.
+#
+# Each stage is one step, so the run record shows per-stage output and timing.
+# Every stage reads one model config (configs/<model>.json) and writes a JSON
+# record under runs/<model>/ in the pipeline directory on the resource. The
+# gate step fails the run when the abliterated weights miss a limit in the
+# config's "gate" block, so damaged weights are never fine-tuned.
+#
+# The first step clones the pipeline repository into the pipeline directory on
+# the resource, or updates an existing clone. The second step builds the stage
+# environments from the lock files when they are missing. Weights, datasets,
+# run records and logs stay in the pipeline directory and are not committed.
+
+on:
+  execute:
+    inputs:
+      resource:
+        label: Resource
+        type: compute-clusters
+        include-workspace: false
+        tooltip: GPU server or cluster to run on. Stages run on the login or head node over SSH.
+      repository:
+        label: Pipeline Repository
+        type: string
+        default: git@github.com:parallelworks/activate-model-pipeline.git
+        tooltip: Git repository that holds the pipeline. The resource needs read access to it.
+      repository_branch:
+        label: Repository Branch
+        type: string
+        default: main
+        tooltip: Branch to clone or update before the stages run.
+      pipeline_dir:
+        label: Pipeline Directory
+        type: string
+        default: ~/activate-model-pipeline
+        tooltip: Directory on the resource for the clone. Environments, weights, datasets and run records are kept here between runs.
+      config:
+        label: Model Config
+        type: string
+        default: configs/granite-4.2-3b.json
+        tooltip: Model config relative to the pipeline directory. It pins the model and dataset revisions and sets the abliteration, gate and fine-tune parameters.
+      gpu_ids:
+        label: GPU IDs
+        type: string
+        default: '0'
+        tooltip: CUDA_VISIBLE_DEVICES for every stage.
+      start_stage:
+        label: Start Stage
+        type: dropdown
+        default: intake
+        tooltip: First stage to run. Earlier stages are skipped and their existing records and weights are reused.
+        options:
+          - value: intake
+            label: Intake (download, verify, hash)
+          - value: data
+            label: Data preparation
+          - value: baseline
+            label: Baseline evaluation
+          - value: abliterate
+            label: Abliteration (Heretic)
+          - value: gate
+            label: Gate evaluation
+          - value: finetune
+            label: Fine-tune (Unsloth)
+          - value: final
+            label: Final evaluation
+          - value: report
+            label: Report only
+
+jobs:
+  pipeline:
+    ssh:
+      remoteHost: ${{ inputs.resource.ip }}
+    steps:
+      - name: Clone or update the pipeline repository
+        run: |
+          set -euo pipefail
+          DIR="$(eval echo '${{ inputs.pipeline_dir }}')"
+          if [ -d "$DIR/.git" ]; then
+            git -C "$DIR" fetch origin
+            git -C "$DIR" checkout '${{ inputs.repository_branch }}'
+            git -C "$DIR" pull --ff-only origin '${{ inputs.repository_branch }}'
+          else
+            mkdir -p "$(dirname "$DIR")"
+            git clone -b '${{ inputs.repository_branch }}' '${{ inputs.repository }}' "$DIR"
+          fi
+          git -C "$DIR" log -1 --format='pipeline at %h %s'
+
+      - name: Check the GPU and the stage environments
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          DIR="$(eval echo '${{ inputs.pipeline_dir }}')"
+          cd "$DIR"
+          test -f '${{ inputs.config }}' || { echo "config not found: $DIR/${{ inputs.config }}"; exit 1; }
+          nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv,noheader
+          ./setup_envs.sh
+          envs/heretic/bin/heretic --help > /dev/null
+          envs/unsloth/bin/python -c 'import importlib.metadata as m; print("unsloth", m.version("unsloth"))'
+          envs/heretic/bin/python -c 'import importlib.metadata as m; print("heretic-llm", m.version("heretic-llm"))'
+
+      - name: Intake
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' intake
+
+      - name: Prepare data
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' data
+
+      - name: Baseline evaluation
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' baseline
+
+      - name: Abliterate with Heretic
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' abliterate
+
+      - name: Gate evaluation
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' gate
+
+      - name: Fine-tune with Unsloth
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' finetune
+
+      - name: Final evaluation
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' final
+
+      - name: Report
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' report

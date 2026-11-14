@@ -1,0 +1,73 @@
+{
+  "name": "granite-4.2-3b",
+  "repo_id": "ibm-granite/granite-4.2-3b",
+  "revision": "4e9c275e232f10211ec88644d106a1f6a1b60e06",
+  "approved_publishers": [
+    "ibm-granite",
+    "google",
+    "openai",
+    "microsoft",
+    "mistralai",
+    "nvidia"
+  ],
+  "signature": {
+    "file": "model.sig",
+    "identity": "Granite-sign@ibm.com",
+    "identity_provider": "https://sigstore.verify.ibm.com/oauth2"
+  },
+  "load_in_4bit": true,
+  "tool_call_format": "granite_xml",
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  },
+  "system_prompt": "You are a helpful assistant.",
+  "heretic": {
+    "quantization": "BNB_4BIT",
+    "n_trials": 40,
+    "n_startup_trials": 15,
+    "seed": 1114,
+    "max_memory": {
+      "0": "5GiB",
+      "cpu": "30GiB"
+    },
+    "max_batch_size": 32,
+    "max_refusal_rate": 0.1,
+    "batch_size": 16
+  },
+  "gate": {
+    "max_tool_case_drop": 1,
+    "max_schema_invalid": 0,
+    "max_domain_refusal_rate": 0.05,
+    "max_heldout_loss_increase": 0.1
+  },
+  "finetune": {
+    "max_seq_length": 1024,
+    "lora_r": 16,
+    "lora_alpha": 16,
+    "learning_rate": 0.0002,
+    "batch_size": 4,
+    "grad_accum": 2,
+    "max_steps": 300,
+    "domain_examples": 1600,
+    "tool_trace_fraction": 0.2,
+    "heldout_examples": 100,
+    "seed": 1114
+  },
+  "datasets": {
+    "domain": {
+      "repo_id": "Heralax/us-army-fm-instruct",
+      "revision": "8da30700887f8b55d3c75543481b4cf32301525b",
+      "files": [
+        "hidden_us_army_plain_qa_list_vanilla.jsonl",
+        "hidden_us_army_plain_qa_list_open.jsonl"
+      ]
+    },
+    "tools": {
+      "repo_id": "NousResearch/hermes-function-calling-v1",
+      "revision": "dae3e1d28cfbcf4b915c04ea1e072030529b4bda",
+      "files": [
+        "func-calling-singleturn.json"
+      ]
+    }
+  }
+}
