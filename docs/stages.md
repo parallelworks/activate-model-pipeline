@@ -12,7 +12,7 @@ Every stage is a script that takes the model config as its first argument, reads
 | finetune | the weights `gate.json` cleared, `train.jsonl` | `models/<name>/finetuned-lora`, `models/<name>/finetuned`, `finetune.json` | training or the merge fails |
 | final | fine-tuned weights | `eval_finetuned.json` | the model fails to load |
 | guard | guard model weights, safety cases, guardrail templates, pinned tool outputs | `guard.json` | the guard model fails to load; missing its limits does not stop the run |
-| release | `eval_stock.json`, `eval_finetuned.json`, fine-tuned weights and adapter, earlier records | `release/`, `release.sig`, `release.json`, `models/<name>/finetuned/model.sig`, a line in `monitoring.jsonl` | a release limit is missed (exit 4), or a signature or bundle check fails (exit 5) |
+| release | `eval_stock.json`, `eval_finetuned.json`, fine-tuned weights and adapter, earlier records | `release/`, `release.sig`, `release.json`, `models/<name>/finetuned/model.sig`, a line in `monitoring.jsonl` | a release limit is missed (exit 4), or a signature check, a bundle check or the bill of materials schema check fails (exit 5) |
 | monitor | released weights, `release/`, public key | `eval_regress.json`, a line in `monitoring.jsonl` | a check fails (exit 6) |
 | report | all records | `summary.md`, `summary.json` | it does not stop the run |
 
@@ -137,7 +137,7 @@ The stage hashes every file of the merged weights and the adapter into a manifes
 |---|---|
 | `records/` | Copies of the intake, data, abliterate, gate, fine-tune and evaluation records, and the guard record when the config names a guard model. |
 | `manifest.json` | SHA-256 of every weights and adapter file. |
-| `bom.cdx.json` | CycloneDX 1.7 bill of materials: the released model with its weights digest, its pedigree and a model card with the measured rates and intervals; the base model at its revision; the guard model at its revision with its measured rates, when one is configured; the training set, the dataset files at their revisions, the policy and the evaluation sets, each with its hash; and the pipeline commit and library versions as tools. |
+| `bom.cdx.json` | CycloneDX 1.7 bill of materials: the released model with its weights digest, its pedigree and a model card with the measured rates and intervals; the base model at its revision; the guard model at its revision with its measured rates, when one is configured; the training set, the dataset files at their revisions, the policy and the evaluation sets, each with its hash; and the pipeline commit and library versions as tools. The stage validates it against the schema files in `schemas/cyclonedx-1.7/` and records the result under `bom_schema` in `decision.json`. |
 | `evaluation_record.json` | Objective, sets with hashes, protocol, tool versions including the pipeline commit, results, base against candidate with 95 percent intervals and changed items, pass criteria, decision, limitations, and an empty `authorized_by` field. |
 | `decision.json` | Decision, checks, weights and adapter digests, signing method and public key fingerprint. |
 

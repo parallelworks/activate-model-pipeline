@@ -98,7 +98,7 @@ stage final      && $H scripts/03_eval.py "$CFG" --model-dir "$M/finetuned" --la
 stage guard      && CUDA_VISIBLE_DEVICES="${GUARD_GPU:-$CUDA_VISIBLE_DEVICES}" \
                     PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}" $H scripts/08_guard.py "$CFG"
 release() {
-  # A REJECT (exit 4) or a failed signature check (exit 5) stops the run. The report is written
+  # A REJECT (exit 4) or a failed signature or schema check (exit 5) stops the run. The report is written
   # first, since the stages after this one do not run.
   local rc=0
   $H scripts/07_release.py "$CFG" || rc=$?

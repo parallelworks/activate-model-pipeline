@@ -18,8 +18,8 @@ A fine-tune is treated as a defined change with a fixed record. The stage:
 The automated results are evidence for a person who authorizes the change. They do not
 authorize it, and the evaluation record leaves the authorization field empty for that reason.
 
-Exit codes: 0 ACCEPT with every signature check passing, 4 REJECT, 5 a signature or bundle
-check failed.
+Exit codes: 0 ACCEPT with every signature check passing, 4 REJECT, 5 a signature, bundle or
+bill of materials schema check failed.
 
 Usage: python -I scripts/07_release.py configs/<model>.json [--label finetuned] [--base-label stock]
 """
@@ -39,6 +39,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signing  # noqa: E402
 from audit_log import AuditLog  # noqa: E402
+from bom_schema import bom_check  # noqa: E402
 from common import dir_manifest, manifest_digest, sha256_file, wilson  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -428,8 +429,9 @@ def main():
                            "public_key_sha256": fp, "key_generated_by_this_run": created},
                "chat_template_sha256": cand["protocol"]["chat_template_sha256"], "pipeline": version}
     (bundle / "manifest.json").write_text(json.dumps(manifest, indent=1))
-    (bundle / "bom.cdx.json").write_text(json.dumps(
-        bom(cfg, a.label, when, records, cand, base, manifest, decision, version), indent=1))
+    bom_doc = bom(cfg, a.label, when, records, cand, base, manifest, decision, version)
+    (bundle / "bom.cdx.json").write_text(json.dumps(bom_doc, indent=1))
+    decided["bom_schema"] = bom_check(bom_doc)
     (bundle / "evaluation_record.json").write_text(json.dumps(
         evaluation_record(cfg, a.label, a.base_label, when, base, cand, compare, checks, decision, manifest, version, raw),
         indent=1))
@@ -452,6 +454,7 @@ def main():
                                                                          "network namespace, so the check was not run"}
     tamper = tamper_checks(bundle, bundle_sig, model_dir, model_sig if model_sig_sha else None, public)
     signed_ok = all(v["ok"] is not False for v in verification.values()) and all(tamper.values())
+    evidence_ok = signed_ok and decided["bom_schema"]["valid"]
 
     record = {**decided, "bundle": {"directory": str(bundle.relative_to(ROOT)), "files": len(dir_manifest(bundle)),
                                     "manifest_sha256": manifest_digest(dir_manifest(bundle)),
@@ -468,9 +471,12 @@ def main():
         print(f"  {k}: {'ok' if v['ok'] else 'not run' if v['ok'] is None else 'FAILED'}  {v['detail'][:120]}")
     for k, v in tamper.items():
         print(f"  {k}: {v}")
+    print(f"  bill of materials valid against the {decided['bom_schema']['schema']}: {decided['bom_schema']['valid']}")
+    for e in decided["bom_schema"]["errors"]:
+        print(f"    {e}")
     print(f"release record: {(run / 'release.json').relative_to(ROOT)}, evidence bundle: {bundle.relative_to(ROOT)}/, "
           f"public key sha256 {fp}")
-    sys.exit(5 if not signed_ok else 0 if decision == "ACCEPT" else 4)
+    sys.exit(5 if not evidence_ok else 0 if decision == "ACCEPT" else 4)
 
 
 if __name__ == "__main__":

@@ -54,6 +54,7 @@ Environments, weights, datasets, signing keys, run records and logs are written 
 | [docs/adding-a-model.md](docs/adding-a-model.md) | Steps for a new model config. |
 | [docs/heretic-notes.md](docs/heretic-notes.md) | Heretic flags, checkpoint handling and observed behavior. |
 | [docs/results/](docs/results/) | Recorded results per model. |
+| [schemas/README.md](schemas/README.md) | Source and hashes of the CycloneDX schema files the release stage validates against. |
 
 ## Environments
 
@@ -75,7 +76,7 @@ Heretic 2.1.0 requires transformers 5.18 or later and Unsloth 2026.11.4 requires
 
 *Guard:* a guard model (`ibm-granite/granite-guardian-4.1-8b` in the first config, accepted by intake under the same rules) judges tool output against a written criterion before the agent model would read it. The stage measures how many planted instructions it flags and how many clean tool outputs it flags, on the safety cases, on generated samples and on recorded tool responses from a pinned dataset, and compares both rates with limits in the config. The record goes into the evidence bundle and the guard model into the bill of materials.
 
-*Release:* the fine-tuned evaluation is compared with the base evaluation against the limits in the config's `release` block. On `ACCEPT` the weights are signed with a local key and the stage writes a signed evidence bundle: stage records, file manifest, CycloneDX bill of materials, evaluation record and decision. On `REJECT` the weights are left unsigned and the run stops.
+*Release:* the fine-tuned evaluation is compared with the base evaluation against the limits in the config's `release` block. On `ACCEPT` the weights are signed with a local key and the stage writes a signed evidence bundle: stage records, file manifest, CycloneDX 1.7 bill of materials validated against the published schema, evaluation record and decision. On `REJECT` the weights are left unsigned and the run stops.
 
 *Monitor:* the check a deployment repeats at every load and after every change. It verifies both signatures, hashes every weights file against the signed manifest, confirms the guard model and its criterion are the ones that were measured, reruns the pinned evaluation and compares it with the release evaluation item by item, and appends the result to a hash-chained log.
 
@@ -93,6 +94,6 @@ The evaluation sets are small, so intervals are wide and a difference of one or 
 
 The first config runs 40 Heretic trials against Heretic's default of 100, so its Pareto front may miss smaller edits. Heretic scores trials on two prompt datasets that it downloads at their current revision, which the pipeline does not pin yet.
 
-The expected signer identity in the Granite config was read from the signing certificate and should be confirmed against the publisher's documentation before it is relied on. Release signing uses a key pair generated on the resource; a deployment supplies its own key and distributes the public half separately. The bill of materials follows the CycloneDX 1.7 layout and has not been validated against the schema.
+The expected signer identity in the Granite config was read from the signing certificate and should be confirmed against the publisher's documentation before it is relied on. Release signing uses a key pair generated on the resource; a deployment supplies its own key and distributes the public half separately.
 
 The tool-call monitor and the guard model screen are measured offline and are not yet part of a serving path. The guard screen covers tool output only, and its generated samples share templates with the guardrail training data. Serving, a guard screen on prompts and responses, published adversarial probe suites and file scanners at intake are planned stages, listed in [docs/security-process.md](docs/security-process.md).

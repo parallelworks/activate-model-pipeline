@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import _paths
+import bom_schema
 import signing
 from common import dir_manifest, manifest_digest, wilson
 
@@ -178,6 +179,7 @@ class BillOfMaterials(unittest.TestCase):
         doc = release.bom(cfg, "finetuned", "2026-01-01T00:00:00Z", records, record(), record(), manifest, "ACCEPT",
                           {"commit": "c" * 40, "uncommitted_changes": False})
         self.assertEqual((doc["bomFormat"], doc["specVersion"]), ("CycloneDX", "1.7"))
+        self.assertEqual(bom_schema.bom_errors(doc), [])
         self.assertRegex(doc["serialNumber"], r"^urn:uuid:[0-9a-f-]{36}$")
         main = doc["metadata"]["component"]
         self.assertEqual(main["type"], "machine-learning-model")
@@ -210,6 +212,23 @@ class BillOfMaterials(unittest.TestCase):
         self.assertEqual(props["pipeline:publisher_signature_verified"], "True")
         for d in doc["dependencies"]:                    # the guard is beside the released model and is no ancestor of it
             self.assertNotIn("model:guard", d["dependsOn"])
+        self.assertEqual(bom_schema.bom_errors(doc), [])
+
+        check = bom_schema.bom_check(doc)
+        self.assertTrue(check["valid"])
+        broken = copy.deepcopy(doc)
+        broken["components"][0]["type"] = "weights"          # outside the schema's component types
+        broken["unknown_field"] = 1
+        del broken["components"][1]["name"]
+        check = bom_schema.bom_check(broken)
+        self.assertFalse(check["valid"])
+        self.assertEqual(len(check["errors"]), 3)
+        self.assertTrue(any(e.startswith("components/0/type") for e in check["errors"]), check["errors"])
+
+    def test_schema_files_are_the_published_ones(self):
+        listed = (_paths.ROOT / "schemas" / "README.md").read_text()
+        for name, digest in bom_schema.schema_hashes().items():
+            self.assertIn(f"| `{name}` | `{digest}` |", listed)
 
 
 class MonitoringCheck(unittest.TestCase):
