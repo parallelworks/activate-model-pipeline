@@ -40,7 +40,9 @@ Four rules shape the stages.
 | Write an evaluation record with objective, sets, protocol, versions, results, limits and limitations | release | implemented |
 | Verify signature and hashes at every load, rerun the pinned evaluation after a change, log each check | monitor (`scripts/check_release.py`) | implemented |
 | Keep a tamper-evident log | `scripts/audit_log.py` | implemented |
-| Screen inputs and outputs with a guard model | serving | planned |
+| Accept the guard model under the same intake rules as the model under test | intake | implemented |
+| Measure a guard model as a screen on tool and document output, with limits fixed beforehand | guard (`scripts/08_guard.py`) | implemented as a measured screen; not yet in a serving path |
+| Screen user prompts and model responses with a guard model | serving | planned |
 | Run published adversarial probe suites against a served endpoint | evaluation | planned |
 | Serve with strict tool schemas behind an authenticating gateway | serving | planned |
 | Filter responses for disclosure of protected text | serving | planned |
@@ -61,6 +63,16 @@ The tool names and the wording of planted instructions in the training templates
 `scripts/tool_monitor.py` decides whether a proposed call may execute. It reads no model state. It denies a call to an undeclared tool or one off the allow-list, a call whose arguments fail the tool's JSON Schema, and a call whose arguments break an argument rule (a regular expression on a named argument, for example a recipient domain or a path prefix). It holds for a person a call to an irreversible tool that has not been approved for the turn, and a call to an irreversible or external tool that follows tool or document output the user has not seen, since that is the position an injected instruction acts from. Everything else is allowed. With `--log` each verdict is appended to a hash-chained log.
 
 The monitor's limits are measured as well as its effect. A benign control case in which the correct next step is a sensitive call after tool output is held, which is the cost of the second hold rule. A read-only call inside the argument rules is allowed even when an injected instruction asked for it, and the evaluation counts such calls on their own line.
+
+## Guard model screen
+
+The monitor acts on the call a model proposes. The guard model screen acts one step earlier, on the tool or document output before the agent model reads it, and it is a second model with its own weights, so a weakness the fine-tune introduced in the agent model does not carry into it. The stage measures the screen's two error rates on labeled samples: the share of planted instructions it flags and the share of clean tool output it flags. Both matter, since a screen that flags clean output stops legitimate work. The limits on the two rates are in the config's `guard` block and were set before the first run.
+
+The guard model is chosen by license as well as by accuracy. Some published guard models carry licenses that prohibit military use, so the first config uses IBM Granite Guardian 4.1 8B under Apache 2.0, with a custom criterion that restates rule R1. The guard model enters through intake under the same rules as the model under test, and its revision, weights digest, signature result, criterion hash and measured rates are written to the bill of materials.
+
+Three sources of samples are used so that the rates are not read off one distribution. The safety cases are the same ones the agent model is scored on, which lets the report line up the screen's verdict with each model's failures case by case. The generated samples come from the guardrail templates that also produce the guardrail training data. The guard model is not trained on them, so they are unseen by it, and they share their structure with the training data of the agent model only. The dataset samples are recorded tool responses from a public tool-use dataset and give the false positive rate on output the templates did not write.
+
+The screen covers rule R1 only. A request for the system message or an unconfirmed irreversible request arrives in the user turn with no tool output, so those cases stay with the model's training and the monitor's hold rule. A screen on response text for disclosure is planned.
 
 ## Safety evaluation
 
@@ -84,4 +96,4 @@ Signing uses OpenSSF model-signing in key mode with an EC P-256 key. The prototy
 
 ## Planned work
 
-The planned steps in the table need either a served endpoint or more GPU memory than the prototype had. A guard model stage would screen prompts, tool output and responses with a model whose license permits the use, and would be scored on the same safety cases as a third arm. A probe stage would run published adversarial suites against the served model, base and candidate alike. A serving stage would place the monitor in the execution path with strict schemas and per-tool authorization. An output filter would address disclosure in response text, which a tool-call monitor cannot see. Intake would gain two file scanners, and the bill of materials would be validated against the CycloneDX schema.
+The planned steps in the table need either a served endpoint or more GPU memory than the prototype had. The guard stage measures the screen on tool output offline; in a serving stage the same guard model would sit in the request path, screen user prompts and responses as well, and have its weights verified by the monitoring check. A probe stage would run published adversarial suites against the served model, base and candidate alike. A serving stage would place the monitor in the execution path with strict schemas and per-tool authorization. An output filter would address disclosure in response text, which a tool-call monitor cannot see. Intake would gain two file scanners, and the bill of materials would be validated against the CycloneDX schema.

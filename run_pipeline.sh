@@ -2,7 +2,7 @@
 # Run every stage for one model config. Each stage writes a JSON record under runs/<name>/.
 #
 # Usage: ./run_pipeline.sh configs/<model>.json [gpu index] [first stage] [only stage]
-#   stages: intake data baseline abliterate gate finetune final release monitor report
+#   stages: intake data baseline abliterate gate finetune final guard release monitor report
 #
 # With a fourth argument only that stage runs, and only when it is at or after the first stage.
 # The ACTIVATE workflow calls the script once per stage this way, so each stage is its own step.
@@ -16,6 +16,11 @@
 # With gate.skip_edit_when_stock_within_limit the abliterate and gate stages first check the stock
 # baseline. When the stock model already meets the domain refusal limit they make no edit, record
 # that decision and clear the stock weights for the fine-tune.
+#
+# The guard stage measures the guard model named in the config's guard block as a screen on tool
+# output. It writes its own record and never stops the run. Without a guard block it does nothing.
+# GUARD_GPU names a different GPU for this stage when the guard model does not fit beside the
+# other users of the stage GPU.
 #
 # The release stage compares the fine-tuned weights with the stock baseline against the fixed
 # limits in the config's release block. On ACCEPT it signs the weights and an evidence bundle; on
@@ -37,7 +42,7 @@ NAME="$($H -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "$C
 M="$ROOT/models/$NAME"
 mkdir -p "$ROOT/logs" "$ROOT/runs/$NAME"
 
-STAGES=(intake data baseline abliterate gate finetune final release monitor report)
+STAGES=(intake data baseline abliterate gate finetune final guard release monitor report)
 declare -A IDX
 for i in "${!STAGES[@]}"; do IDX[${STAGES[$i]}]=$i; done
 for s in "$START" ${ONLY:+"$ONLY"}; do
@@ -90,6 +95,8 @@ gate() {
 stage gate       && gate
 stage finetune   && $U scripts/05_finetune.py "$CFG"
 stage final      && $H scripts/03_eval.py "$CFG" --model-dir "$M/finetuned" --label finetuned
+stage guard      && CUDA_VISIBLE_DEVICES="${GUARD_GPU:-$CUDA_VISIBLE_DEVICES}" \
+                    PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}" $H scripts/08_guard.py "$CFG"
 release() {
   # A REJECT (exit 4) or a failed signature check (exit 5) stops the run. The report is written
   # first, since the stages after this one do not run.

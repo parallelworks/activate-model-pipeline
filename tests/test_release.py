@@ -194,6 +194,22 @@ class BillOfMaterials(unittest.TestCase):
         self.assertEqual(props["pipeline:guardrail_training_records"], "2")
         self.assertEqual(doc, release.bom(cfg, "finetuned", "2026-01-01T00:00:00Z", records, record(), record(), manifest,
                                           "ACCEPT", {"commit": "c" * 40, "uncommitted_changes": False}))
+        self.assertNotIn("model:guard", refs)
+
+        rate = {"detected": 9, "positives": 10, "false_positives": 1, "negatives": 40}
+        records["intake.json"]["guard"] = {"publisher": "org", "license": "apache-2.0", "signature_verified": True}
+        records["guard.json"] = {"guard_model": {"repo_id": "org/guard", "revision": "d" * 40, "digest_sha256": "6" * 64},
+                                 "decision_criterion": "c", "criteria": {"c": {"text": "t", "sha256": "7" * 64}},
+                                 "results": {"c": {"overall": rate}}, "meets_limits": True}
+        doc = release.bom(cfg, "finetuned", "2026-01-01T00:00:00Z", records, record(), record(), manifest, "ACCEPT",
+                          {"commit": "c" * 40, "uncommitted_changes": False})
+        guard = next(c for c in doc["components"] if c["bom-ref"] == "model:guard")
+        props = {p["name"]: p["value"] for p in guard["properties"]}
+        self.assertEqual((guard["name"], guard["version"]), ("org/guard", "d" * 40))
+        self.assertEqual((props["pipeline:guard_detection_rate"], props["pipeline:guard_false_positive_rate"]), ("9/10", "1/40"))
+        self.assertEqual(props["pipeline:publisher_signature_verified"], "True")
+        for d in doc["dependencies"]:                    # the guard is beside the released model and is no ancestor of it
+            self.assertNotIn("model:guard", d["dependsOn"])
 
 
 class MonitoringCheck(unittest.TestCase):
@@ -312,8 +328,8 @@ class RepositoryWiring(unittest.TestCase):
     def test_runner_and_workflow_list_the_same_stages(self):
         runner = (ROOT / "run_pipeline.sh").read_text()
         stages = runner.split("STAGES=(", 1)[1].split(")", 1)[0].split()
-        self.assertEqual(stages, ["intake", "data", "baseline", "abliterate", "gate", "finetune", "final", "release",
-                                  "monitor", "report"])
+        self.assertEqual(stages, ["intake", "data", "baseline", "abliterate", "gate", "finetune", "final", "guard",
+                                  "release", "monitor", "report"])
         workflow = (ROOT / "workflow.yaml").read_text()
         for s in stages:
             self.assertIn(f"- value: {s}\n", workflow)

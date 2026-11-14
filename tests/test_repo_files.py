@@ -85,7 +85,8 @@ class IntakeRejects(unittest.TestCase):
     def test_branch_name_in_place_of_a_commit_hash(self):
         r = self.run_intake(revision="main")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("REJECT: revision must be a full 40-character commit hash", r.stderr)
+        self.assertIn("revision must be a full 40-character commit hash", r.stderr)
+        self.assertIn("REJECT: ibm-granite/granite-4.2-3b", r.stderr)
 
 
 class Runner(unittest.TestCase):

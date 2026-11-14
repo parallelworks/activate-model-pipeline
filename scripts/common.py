@@ -103,6 +103,13 @@ def repo_path(path, root) -> str:
         return str(p)
 
 
+def guard_dir(cfg, root) -> Path:
+    """Where intake puts the guard model named in the config. The directory is keyed by repository and
+    revision, so configs that name the same guard model share one copy."""
+    g = cfg["guard"]
+    return Path(root) / "models" / "guards" / f"{g['repo_id'].split('/')[1]}-{g['revision'][:12]}" / "stock"
+
+
 def sha256_file(path, chunk: int = 1 << 22) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:

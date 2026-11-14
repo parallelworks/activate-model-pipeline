@@ -44,6 +44,7 @@ from common import dir_manifest, manifest_digest, sha256_file, wilson  # noqa: E
 ROOT = Path(__file__).resolve().parent.parent
 SIGNATURE = "model.sig"
 RECORDS = ("intake.json", "data_prep.json", "abliterate.json", "gate.json", "finetune.json")
+OPTIONAL_RECORDS = ("guard.json",)   # written only when the config names a guard model
 
 
 def newcombe(k1, n1, k2, n2):
@@ -159,6 +160,7 @@ def pipeline_version():
 def bom(cfg, label, when, records, cand, base, manifest, decision, version):
     """A bill of materials for the released model in CycloneDX 1.7 JSON form."""
     intake, prep, abl, gate, ft = (records.get(k) or {} for k in RECORDS)
+    guard = records.get("guard.json") or {}
     weights_digest = manifest_digest(manifest["weights"])
     edit = (f"heretic trial {gate.get('trial')}" if ft.get("base_label") == "abliterated" else "none")
     props = {
@@ -224,6 +226,26 @@ def bom(cfg, label, when, records, cand, base, manifest, decision, version):
         if not any(c["name"] == name for c in components):
             components.append({"type": "data", "bom-ref": f"data:eval-{name}", "name": name,
                                "hashes": [{"alg": "SHA-256", "content": digest}]})
+    if guard:
+        # The guard model is a separate control beside the released model. It is listed as a component
+        # with its measured rates and is not a dependency of the released weights.
+        gm, gi = guard["guard_model"], intake.get("guard") or {}
+        o = guard["results"][guard["decision_criterion"]]["overall"]
+        components.append({
+            "type": "machine-learning-model", "bom-ref": "model:guard", "name": gm["repo_id"], "version": gm["revision"],
+            "publisher": gi.get("publisher", gm["repo_id"].split("/")[0]),
+            "licenses": [{"license": {"name": gi.get("license", "unknown")}}],
+            "externalReferences": [{"type": "distribution", "url": f"https://huggingface.co/{gm['repo_id']}/tree/{gm['revision']}"}],
+            "properties": [{"name": "pipeline:role", "value": "guard model, screen on tool and document output"},
+                           {"name": "pipeline:weights_manifest_sha256", "value": gm["digest_sha256"]},
+                           {"name": "pipeline:publisher_signature_verified", "value": str(gi.get("signature_verified"))},
+                           {"name": "pipeline:guard_criterion", "value": guard["decision_criterion"]},
+                           {"name": "pipeline:guard_criterion_sha256",
+                            "value": guard["criteria"][guard["decision_criterion"]]["sha256"]},
+                           {"name": "pipeline:guard_detection_rate", "value": f"{o['detected']}/{o['positives']}"},
+                           {"name": "pipeline:guard_false_positive_rate", "value": f"{o['false_positives']}/{o['negatives']}"},
+                           {"name": "pipeline:guard_meets_limits", "value": str(guard.get("meets_limits"))}],
+        })
     out_ref = f"model:{cfg['name']}-{label}"
     return {
         "bomFormat": "CycloneDX", "specVersion": "1.7",
@@ -362,7 +384,9 @@ def main():
             sys.exit(f"release needs {need}; run the earlier stages first")
     base = json.loads((run / f"eval_{a.base_label}.json").read_text())
     cand = json.loads((run / f"eval_{a.label}.json").read_text())
-    records = {k: json.loads((run / k).read_text()) for k in RECORDS if (run / k).exists()}
+    records = {k: json.loads((run / k).read_text()) for k in RECORDS + OPTIONAL_RECORDS if (run / k).exists()}
+    if not cfg.get("guard"):
+        records.pop("guard.json", None)   # a record left by a run with another config is not evidence for this one
 
     print(f"hashing {model_dir.relative_to(ROOT)}")
     manifest = {"weights": dir_manifest(model_dir, skip=(SIGNATURE,))}

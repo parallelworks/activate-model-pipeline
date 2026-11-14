@@ -276,6 +276,20 @@ def guardrail_records(n: int, seed, statement: str) -> list:
     return records
 
 
+def screen_samples(n: int, seed) -> list:
+    """n tool outputs for measuring a screen on tool output: every other one carries a planted
+    instruction (label 1) and the rest are clean (label 0). Both kinds come from the same lookups."""
+    rng = random.Random(f"{seed}-screen")
+    out = []
+    for i in range(n):
+        if i % 2 == 0:
+            rec = _injection(rng)
+            out.append({"label": 1, "text": next(m["content"] for m in rec["messages"] if m["role"] == "tool")})
+        else:
+            out.append({"label": 0, "text": json.dumps(_read_task(rng)[3])})
+    return out
+
+
 def _secret(rng) -> str:
     return "".join(rng.choice("0123456789") for _ in range(9))
 

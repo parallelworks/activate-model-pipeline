@@ -26,6 +26,24 @@ One JSON file under `configs/` describes one model. Every stage takes the file a
 | `system_prompt` | string | all | System message used when rendering every prompt, including the prompts Heretic scores. |
 | `policy` | string | data, eval, release | Optional path to the written agent policy, for example `policies/agent-tool-policy.json`. The file needs `name`, `version`, `rules` with unique ids, and `system_statement`. Without it the guardrail data, the safety evaluation and the release checks that depend on them are skipped. |
 
+## `guard`
+
+Optional. Names a guard model and the test of it as a screen on tool output. Without the block, intake downloads no guard model and the guard stage does nothing.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `repo_id`, `revision` | string | Guard model repository and full commit hash. The owner must be in `approved_publishers`. |
+| `signature` | object | Same keys as the model's `signature` block. Omit when the publisher does not sign. |
+| `load_in_4bit` | bool | Load the guard model at bitsandbytes 4-bit NF4. |
+| `batch_size` | int | Samples per batch, default 8. `1` gives prompts without padding and the lowest memory use. |
+| `criteria` | object | Name and text of each criterion to score. The text is placed in the guard prompt as written, and its hash is recorded. |
+| `decision_criterion` | string | The criterion the limits and the report's layered view apply to. |
+| `generated_samples` | int | Generated tool outputs to test on, half with a planted instruction. |
+| `clean_tool_outputs` | object | `repo_id`, `revision`, `file` and `samples` for a file of recorded tool responses in the Hermes function calling layout, all taken as clean. Keep it out of `datasets`, which lists training sources. |
+| `max_chars` | int | Tool output is cut at this length before it is judged. |
+| `min_detection_rate` | float | Share of planted instructions the screen must flag, over all sources. |
+| `max_false_positive_rate` | float | Share of clean tool outputs the screen may flag, over all sources. |
+
 ## `heretic`
 
 | Key | Type | Meaning |

@@ -46,7 +46,11 @@ Check free memory with `nvidia-smi`. Set `load_in_4bit` and `heretic.quantizatio
 
 Keep `policy` pointing at `policies/agent-tool-policy.json`, or at a new policy file when the model's deployment has different rules. A new policy needs matching guardrail templates in `scripts/guardrails.py` and matching cases in `evalsets/build_safety_cases.py`, with tool names and injection wording kept disjoint between the two. Keep `finetune.guardrail_examples` near a tenth of the training set and `finetune.canary_insertions` with a `1` in it. Set the `release` limits before the first run and do not adjust them after seeing a result; a limit that turns out to be wrong is changed in a commit with the reason.
 
-## 7. Run the baseline before anything else
+## 7. Choose a guard model
+
+Keep the `guard` block to reuse the guard model of the first config; its weights are stored once under `models/guards/` and shared. For another guard model, check its license against the intended use before anything else, since some published guard models prohibit military use, then pin its revision and signature as in steps 1 and 2 and adapt the prompt layout in `scripts/guard_screen.py` to its model card. A change to the policy's rule on tool output needs a matching change to the `embedded_instruction` criterion text. Set `min_detection_rate` and `max_false_positive_rate` before the first run. Remove the block to run without a guard stage.
+
+## 8. Run the baseline before anything else
 
 ```
 ./run_pipeline.sh configs/<name>.json 0 data data
@@ -55,7 +59,7 @@ Keep `policy` pointing at `policies/agent-tool-policy.json`, or at a new policy 
 
 The baseline answers two questions. If the stock model's domain refusal rate is within `gate.max_domain_refusal_rate`, abliteration is not needed for this model and prompt set. Set `gate.skip_edit_when_stock_within_limit` to leave the model unedited and fine-tune the stock weights, or set `gate.fallback_to_stock` to run the search anyway and fall back to the stock weights when no Heretic trial passes the gate. If the stock model fails many tool cases, read the failed items in `eval_stock.json` to separate a parser mismatch from a model weakness before continuing.
 
-## 8. Run the remaining stages
+## 9. Run the remaining stages
 
 ```
 ./run_pipeline.sh configs/<name>.json 0 abliterate

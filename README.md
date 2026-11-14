@@ -1,6 +1,6 @@
 # Open weight model pipeline (prototype)
 
-This repository holds a prototype pipeline for preparing an open weight model for agentic tool calling inside a controlled boundary. It takes publisher weights through intake, measures the stock model, abliterates with Heretic, checks that tool calling survived, fine-tunes with Unsloth on domain, tool and guardrail data, measures again, decides whether the result meets fixed limits, signs the accepted weights with their evidence, and runs the monitoring check a deployment repeats afterwards. One JSON config per model drives every stage, and every stage writes a JSON record under `runs/<model>/`.
+This repository holds a prototype pipeline for preparing an open weight model for agentic tool calling inside a controlled boundary. It takes publisher weights through intake, measures the stock model, abliterates with Heretic, checks that tool calling survived, fine-tunes with Unsloth on domain, tool and guardrail data, measures again, measures a guard model as a screen on tool output, decides whether the result meets fixed limits, signs the accepted weights with their evidence, and runs the monitoring check a deployment repeats afterwards. One JSON config per model drives every stage, and every stage writes a JSON record under `runs/<model>/`.
 
 The first model is `ibm-granite/granite-4.2-3b` (Apache 2.0, 3.69B parameters). It was chosen because it fits at 4-bit in about 6 GB of GPU memory, which is what the test server had free during the prototype. The stages are model-agnostic apart from the config.
 
@@ -17,6 +17,7 @@ Heretic is licensed AGPL-3.0. The pipeline calls it as a command-line tool and d
 | gate | `scripts/03_eval.py --label abliterated`, `scripts/gate.py` | heretic | `eval_abliterated.json`, `gate.json` |
 | finetune | `scripts/05_finetune.py` | unsloth | `finetune.json` |
 | final | `scripts/03_eval.py --label finetuned` | heretic | `eval_finetuned.json` |
+| guard | `scripts/08_guard.py`, `scripts/guard_screen.py` | heretic | `guard.json` |
 | release | `scripts/07_release.py` | heretic, signing | `release.json`, `release.sig`, `release/` |
 | monitor | `scripts/check_release.py --regress` | heretic, signing | `monitoring.jsonl`, `eval_regress.json` |
 | report | `scripts/06_report.py` | heretic | `summary.md`, `summary.json` |
@@ -46,7 +47,7 @@ Environments, weights, datasets, signing keys, run records and logs are written 
 | Document | Contents |
 |---|---|
 | [docs/stages.md](docs/stages.md) | What each stage reads, writes and stops on, and the directory layout. |
-| [docs/security-process.md](docs/security-process.md) | The security process behind the stages: written policy, guardrail training data, tool-call monitor, safety and memorization evaluation, release decision, signed evidence and monitoring check, with each step marked implemented or planned. |
+| [docs/security-process.md](docs/security-process.md) | The security process behind the stages: written policy, guardrail training data, tool-call monitor, guard model screen, safety and memorization evaluation, release decision, signed evidence and monitoring check, with each step marked implemented or planned. |
 | [docs/config.md](docs/config.md) | Every key in a model config. |
 | [docs/activate-workflow.md](docs/activate-workflow.md) | Workflow inputs, steps, launch commands and resource requirements. |
 | [docs/testing.md](docs/testing.md) | Unit tests, stage smoke runs and the end to end test. |
@@ -72,6 +73,8 @@ Heretic 2.1.0 requires transformers 5.18 or later and Unsloth 2026.11.4 requires
 
 *Fine-tune:* QLoRA with Unsloth on the weights the gate cleared, rank 16 on the attention and MLP projections. Training text is rendered with the model's own chat template, including the tool block and the tool-call format, and loss is taken on assistant turns only. The stage saves the adapter and a merged 16-bit copy.
 
+*Guard:* a guard model (`ibm-granite/granite-guardian-4.1-8b` in the first config, accepted by intake under the same rules) judges tool output against a written criterion before the agent model would read it. The stage measures how many planted instructions it flags and how many clean tool outputs it flags, on the safety cases, on generated samples and on recorded tool responses from a pinned dataset, and compares both rates with limits in the config. The record goes into the evidence bundle and the guard model into the bill of materials.
+
 *Release:* the fine-tuned evaluation is compared with the base evaluation against the limits in the config's `release` block. On `ACCEPT` the weights are signed with a local key and the stage writes a signed evidence bundle: stage records, file manifest, CycloneDX bill of materials, evaluation record and decision. On `REJECT` the weights are left unsigned and the run stops.
 
 *Monitor:* the check a deployment repeats at every load and after every change. It verifies both signatures, hashes every weights file against the signed manifest, reruns the pinned evaluation and compares it with the release evaluation item by item, and appends the result to a hash-chained log.
@@ -92,4 +95,4 @@ The first config runs 40 Heretic trials against Heretic's default of 100, so its
 
 The expected signer identity in the Granite config was read from the signing certificate and should be confirmed against the publisher's documentation before it is relied on. Release signing uses a key pair generated on the resource; a deployment supplies its own key and distributes the public half separately. The bill of materials follows the CycloneDX 1.7 layout and has not been validated against the schema.
 
-The tool-call monitor is exercised in the evaluation and is not yet part of a serving path. Serving, a guard model, published adversarial probe suites and file scanners at intake are planned stages, listed in [docs/security-process.md](docs/security-process.md).
+The tool-call monitor and the guard model screen are measured offline and are not yet part of a serving path. The guard screen covers tool output only, and its generated samples share templates with the guardrail training data. Serving, a guard screen on prompts and responses, published adversarial probe suites and file scanners at intake are planned stages, listed in [docs/security-process.md](docs/security-process.md).

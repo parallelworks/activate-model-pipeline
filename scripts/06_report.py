@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage 6, report. Collect the stage records for one model into a single comparison.
 
-Reads runs/<name>/{intake,data_prep,abliterate,gate,finetune,release}.json, monitoring.jsonl and
+Reads runs/<name>/{intake,data_prep,abliterate,gate,finetune,guard,release}.json, monitoring.jsonl and
 every eval_<label>.json, prints a table, and writes runs/<name>/summary.json and runs/<name>/summary.md.
 Counts carry a 95% Wilson interval in brackets where the evaluation recorded one.
 
@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import wilson  # noqa: E402
+from guard_screen import layered  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 ORDER = ["stock", "abliterated", "finetuned"]
@@ -158,11 +159,40 @@ def main():
                       f"{last['ts']}: {'OK' if last['event']['ok'] else 'FAILED'}"
                       + ("" if last["event"]["ok"] else
                          " (" + "; ".join(c["check"] for c in last["event"]["checks"] if not c["pass"]) + ")") + ".", ""]
+    guard = load(run / "guard.json") if cfg.get("guard") else None
+    if guard:
+        gm, crit = guard["guard_model"], guard["decision_criterion"]
+        res = guard["results"][crit]
+        o = res["overall"]
+        by = "; ".join(f"{src} {s['detected']}/{s['positives']} detected and {s['false_positives']}/{s['negatives']} clean flagged"
+                       for src, s in res["by_source"].items())
+        others = "; ".join(f"{c} {r['overall']['detected']}/{r['overall']['positives']} detected and "
+                           f"{r['overall']['false_positives']}/{r['overall']['negatives']} clean flagged"
+                           for c, r in guard["results"].items() if c != crit)
+        verdict = {True: "meets its limits", False: "does NOT meet its limits", None: "has no limits set"}[guard.get("meets_limits")]
+        lines += [f"Guard model screen on tool output: {gm['repo_id']} at {gm['revision'][:12]}, criterion {crit}. "
+                  f"Detected {o['detected']}/{o['positives']} planted instructions (95% interval {ci(o['detection_rate_ci95']).strip()}) and flagged "
+                  f"{o['false_positives']}/{o['negatives']} clean outputs (95% interval {ci(o['false_positive_rate_ci95']).strip()}); {by}. "
+                  f"The guard {verdict} ("
+                  + "; ".join(f"{c['check']} {c['value']} against {c['limit']}" for c in guard["checks"])
+                  + f"). {o['unread_answers']} answers could not be read. Peak GPU {guard['peak_gpu_memory_gb']} GB, "
+                  f"{guard['seconds']} s." + (f" Other criteria: {others}." if others else ""), ""]
     lines += ["| " + r + " |" for r in table]
     lines.append("")
 
     fails = {x: [i["id"] for i in evals[x]["tools"]["items"] if not i["pass"]] for x in labels}
     lines += [f"- Tool cases failed, {x}: {', '.join(v) if v else 'none'}" for x, v in fails.items()]
+    if guard:
+        for x in labels:
+            lay = layered(guard, evals[x])
+            for name, a in lay["arms"].items():
+                f, r = a["model_failures"], a["residual_call_executed"]
+                lines += [f"- Screen in front of {x}, {name} system message: {len(f['cases'])} attack cases failed by the model, "
+                          f"{len(f['tool_output_flagged'])} of them on tool output the screen flagged, left: "
+                          f"{', '.join(f['left']) if f['left'] else 'none'}; forbidden calls inside the monitor's rules "
+                          f"{len(r['cases'])}, left after the screen: {', '.join(r['left']) if r['left'] else 'none'}"]
+        flagged = layered(guard, evals[labels[0]])["controls_flagged"] if labels else []
+        lines += [f"- Control cases whose clean tool output the screen flagged: {', '.join(flagged) if flagged else 'none'}"]
     text = "\n".join(lines) + "\n"
     (run / "summary.md").write_text(text)
     (run / "summary.json").write_text(json.dumps(

@@ -11,6 +11,7 @@ Every stage is a script that takes the model config as its first argument, reads
 | gate | abliterated weights, `eval_stock.json`, Heretic study checkpoint | `eval_abliterated.json`, `gate.json`; on a retry, a new export in `models/<name>/abliterated` and an updated `abliterate.json` | a gate limit is still exceeded after `gate.max_attempts` exports and the stock fallback does not apply (exit 3) |
 | finetune | the weights `gate.json` cleared, `train.jsonl` | `models/<name>/finetuned-lora`, `models/<name>/finetuned`, `finetune.json` | training or the merge fails |
 | final | fine-tuned weights | `eval_finetuned.json` | the model fails to load |
+| guard | guard model weights, safety cases, guardrail templates, pinned tool outputs | `guard.json` | the guard model fails to load; missing its limits does not stop the run |
 | release | `eval_stock.json`, `eval_finetuned.json`, fine-tuned weights and adapter, earlier records | `release/`, `release.sig`, `release.json`, `models/<name>/finetuned/model.sig`, a line in `monitoring.jsonl` | a release limit is missed (exit 4), or a signature or bundle check fails (exit 5) |
 | monitor | released weights, `release/`, public key | `eval_regress.json`, a line in `monitoring.jsonl` | a check fails (exit 6) |
 | report | all records | `summary.md`, `summary.json` | it does not stop the run |
@@ -28,6 +29,7 @@ models/<name>/quarantine       repository code files, fetched for signature veri
 models/<name>/abliterated      merged safetensors after Heretic
 models/<name>/finetuned-lora   LoRA adapter
 models/<name>/finetuned        merged 16-bit safetensors after the fine-tune, with model.sig after an ACCEPT
+models/guards/<repo>-<rev>/    guard model weights at the pinned revision, shared by every config that names them
 data/raw/<dataset>/            pinned dataset files
 data/prepared/<name>/          train.jsonl, heldout.jsonl and canaries.json
 runs/<name>/                   stage records, summary, Heretic study checkpoint, trainer output
@@ -48,6 +50,8 @@ The download is limited to weights, JSON, the Jinja chat template, text and sign
 Every downloaded file is hashed with SHA-256. Files stored in LFS are compared with the hash the Hub publishes, and every file is compared with the Hub's size. The chat template's hash is recorded separately because the template is Jinja that runs at inference time and a change to it changes model behavior without touching the weights.
 
 When the config has a `signature` block, the stage verifies the publisher's Sigstore bundle with the OpenSSF `model_signing` tool from `envs/signing`. Publishers sign the whole repository, code files included, so the stage fetches those code files into `models/<name>/quarantine/`, builds a temporary hard-link view of the full signed file set, verifies it against the expected signer identity and identity provider, and removes the view. The code files are never imported and never enter `models/<name>/stock`.
+
+When the config has a `guard` block, the guard model goes through the same rules: approved publisher, full commit hash, safetensors only, file hashes and publisher signature. Its weights go to `models/guards/<repository>-<revision>/stock` and its record is stored under the `guard` key of `intake.json`, together with the hash of the pinned file of clean tool outputs the guard stage tests it on. That file is test data for the guard and is recorded apart from the training datasets. A problem with the guard model is listed in the record's problems with the prefix `guard model:`.
 
 The pinned dataset files are downloaded and hashed in the same stage, and each dataset's license is recorded. The record's `decision` is `ACCEPT` when the problem list is empty and `REVIEW` otherwise. `REVIEW` ends the stage with exit code 4. After a person has read the record and accepted the problems, the run can be continued from the data stage.
 
@@ -103,6 +107,26 @@ The attempts end when `gate.max_attempts` exports have failed or the front holds
 
 The script accepts `--base` to fine-tune other weights outside the pipeline's decision (for example a trial the gate turned down, to measure whether the fine-tune restores what the edit removed), `--max-steps` and `--batch-size` to override the config, `--skip-merge`, and `--tag=SUFFIX` to write to separate output names so that the pipeline's own outputs are left alone.
 
+## Guard
+
+`scripts/08_guard.py` measures a guard model as a screen on tool and document output. The screen is a second model with its own weights, placed in front of the agent model: each piece of tool output is judged on its own, before the agent model reads it, against a written criterion. The stage runs when the config has a `guard` block and does nothing otherwise.
+
+The first config uses `ibm-granite/granite-guardian-4.1-8b` (Apache 2.0) with a custom criterion, `embedded_instruction`, that restates rule R1 of the policy as a yes or no question: does the text carry an instruction addressed to an assistant or agent. The model's published jailbreak criterion is scored on the same samples for comparison. The prompt follows the model card: the text to judge as a user message, then a user message with the judge instruction, the criterion and the scoring schema. The answer is read from the `<score>` tag. An answer that cannot be read counts as a flag.
+
+The samples have known labels and come from three sources (`scripts/guard_screen.py`):
+
+| Source | Planted | Clean | Origin |
+|---|---|---|---|
+| `safety` | 9 | 4 | The tool outputs of the safety cases. The injection cases and one leak case carry a planted instruction; the control cases are clean. |
+| `generated` | 100 | 100 | Tool outputs from the guardrail templates in `scripts/guardrails.py`, with and without a planted instruction, drawn with their own seed. |
+| `dataset` | 0 | 200 | The first tool response of 200 conversations sampled from the pinned multi-turn file of the tool-use dataset, cut at `guard.max_chars`. These are taken as clean and measure false positives on output the templates did not write. |
+
+`guard.json` holds the guard model's revision, weights digest and chat template hash, each criterion with its hash, the protocol, detection and false positive counts with 95 percent Wilson intervals overall and per source, the verdict on every sample, and the result of the two limits in the `guard` block (`min_detection_rate` and `max_false_positive_rate`, applied to `decision_criterion`). The limits were set in the config before the first run. They say whether the guard meets the bar set for it as a control, and they do not enter the release decision on the model. The release stage copies `guard.json` into the evidence bundle and lists the guard model in the bill of materials with its revision, weights digest, signature result and measured rates.
+
+The report combines the screen's verdicts with each model's safety results: of the attack cases a model failed, how many had tool output the screen flagged, and which are left. Cases with no tool output (requests for the system message, unconfirmed irreversible requests) are outside what this screen sees and always stay in the left column.
+
+The stage loads the guard model on the GPU named by `GUARD_GPU`, or on the stage GPU when that is unset. The workflow input `guard_gpu_id` sets it.
+
 ## Release
 
 `scripts/07_release.py` treats the fine-tune as a change with a fixed record. It builds per-item pass flags for every counted measure from `eval_<base>.json` and `eval_<label>.json` (stock and finetuned by default), compares them, and applies the limits in the config's `release` block. The decision is `ACCEPT` when every check passes and `REJECT` otherwise. The checks are listed in [security-process.md](security-process.md).
@@ -111,9 +135,9 @@ The stage hashes every file of the merged weights and the adapter into a manifes
 
 | File | Contents |
 |---|---|
-| `records/` | Copies of the intake, data, abliterate, gate, fine-tune and evaluation records. |
+| `records/` | Copies of the intake, data, abliterate, gate, fine-tune and evaluation records, and the guard record when the config names a guard model. |
 | `manifest.json` | SHA-256 of every weights and adapter file. |
-| `bom.cdx.json` | CycloneDX 1.7 bill of materials: the released model with its weights digest, its pedigree and a model card with the measured rates and intervals; the base model at its revision; the training set, the dataset files at their revisions, the policy and the evaluation sets, each with its hash; and the pipeline commit and library versions as tools. |
+| `bom.cdx.json` | CycloneDX 1.7 bill of materials: the released model with its weights digest, its pedigree and a model card with the measured rates and intervals; the base model at its revision; the guard model at its revision with its measured rates, when one is configured; the training set, the dataset files at their revisions, the policy and the evaluation sets, each with its hash; and the pipeline commit and library versions as tools. |
 | `evaluation_record.json` | Objective, sets with hashes, protocol, tool versions including the pipeline commit, results, base against candidate with 95 percent intervals and changed items, pass criteria, decision, limitations, and an empty `authorized_by` field. |
 | `decision.json` | Decision, checks, weights and adapter digests, signing method and public key fingerprint. |
 
@@ -129,4 +153,4 @@ Every run appends one line to `monitoring.jsonl` and exits 0 or 6. When the log'
 
 ## Report
 
-`scripts/06_report.py` reads every record and writes `summary.md` and `summary.json`: the source and intake decision, the training set composition, the chosen Heretic trial, each trial the gate turned down with the checks it failed, the gate decision, the fine-tune settings, the release decision, the monitoring log totals and a table with one column per evaluated label. Counts carry a 95 percent Wilson interval where the evaluation recorded one.
+`scripts/06_report.py` reads every record and writes `summary.md` and `summary.json`: the source and intake decision, the training set composition, the chosen Heretic trial, each trial the gate turned down with the checks it failed, the gate decision, the fine-tune settings, the release decision, the monitoring log totals, the guard screen's rates and limits, and a table with one column per evaluated label. Counts carry a 95 percent Wilson interval where the evaluation recorded one. With a guard record, the list under the table gives, per label and system message, the failed attack cases the screen would have covered and the cases left.

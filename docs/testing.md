@@ -16,9 +16,9 @@ The tests use the standard library `unittest` runner and the `jsonschema` packag
 | `tests/test_gate.py` | Each gate limit on synthetic evaluation records, the stock fallback rule, the rule for skipping the edit, the exit codes of `scripts/gate.py` (0 on `GO`, 3 on `NO-GO`, 0 or 3 from the fallback mode, 0 or 10 from the precheck mode) with the weights named in the written `gate.json`, and a run of the abliterate and gate stages of `run_pipeline.sh` that must start no search when no edit is required. |
 | `tests/test_select.py` | The Heretic trial selection rule: lowest KL divergence at or under the ceiling, the fallback when no trial meets it, rejection of a refusal score that is a count in place of a rate, the order in which smaller edits are tried after gate rejections, and the settings the export phase writes into the study checkpoint. |
 | `tests/test_repo_files.py` | Every config is pinned to commit hashes, within range and carries the expected gate keys, every tool case has valid schemas and expected calls that name a declared tool, intake rejects an unapproved publisher and a branch-name revision before any download, and `run_pipeline.sh` exits 2 on an unknown stage and skips stages before the start stage. |
-
 | `tests/test_security.py` | The tool-call monitor's deny, hold and allow rules, the hash-chained log (a changed, removed or reordered line, signed and unsigned lines), guardrail records by kind, the disjointness of training templates from the safety set in tool names and injection wording, canary generation and the exposure measure, and the scoring of each safety case category including a forbidden call the monitor allows. |
 | `tests/test_release.py` | Wilson and Newcombe intervals against reference values, each release limit, the policy arm limited and the plain arm reported, a missing measure rejecting, the base against candidate comparison, the bill of materials, manifest and regression differences in the monitoring check, directory signatures (round trip, changed, extra and missing file, another key, verification with no network), and the repository wiring: config keys, ignored paths, the stage list in `run_pipeline.sh` and `workflow.yaml`, and the release stage's exit when earlier stages have not run. |
+| `tests/test_guard.py` | The guard prompt layout, reading of the score tag (a score inside the thinking block is ignored, an unread answer counts as a flag), the three sample sources and their labels, detection and false positive rates overall and per source, the two limits, the split of a model's failed safety cases by the screen's verdict, the `guard` blocks of the configs, and the stage doing nothing for a config without a guard block. |
 
 Run the unit tests after any change to `scripts/common.py`, `scripts/gate.py`, the selection rule, the monitor, the release checks, a config, the policy or an evaluation set.
 
@@ -30,12 +30,14 @@ Each stage can be run alone against existing outputs, which is the quickest way 
 ./run_pipeline.sh configs/<name>.json 0 baseline baseline
 envs/heretic/bin/python -I scripts/04_abliterate.py configs/<name>.json select
 envs/unsloth/bin/python scripts/05_finetune.py configs/<name>.json --max-steps 10 --skip-merge --tag=-smoke
+envs/heretic/bin/python -I scripts/08_guard.py configs/<name>.json --samples-only
+GUARD_GPU=1 ./run_pipeline.sh configs/<name>.json 0 guard guard
 ./run_pipeline.sh configs/<name>.json 0 release release
 envs/heretic/bin/python -I scripts/check_release.py configs/<name>.json --offline
 ./run_pipeline.sh configs/<name>.json 0 report report
 ```
 
-The `select` phase reads the study checkpoint and does not load the model, so it can be rerun while a search is in progress to see the current Pareto front. The fine-tune smoke run writes to `finetuned-lora-smoke` and `finetune-smoke.json` and leaves the full run's outputs alone. The release stage needs no GPU and takes under a minute. The monitoring check without `--regress` needs no GPU either.
+The `select` phase reads the study checkpoint and does not load the model, so it can be rerun while a search is in progress to see the current Pareto front. The fine-tune smoke run writes to `finetuned-lora-smoke` and `finetune-smoke.json` and leaves the full run's outputs alone. The guard stage with `--samples-only` builds and counts the samples without loading the guard model. The release stage needs no GPU and takes under a minute. The monitoring check without `--regress` needs no GPU either.
 
 ## Tamper test
 
@@ -59,4 +61,4 @@ pw --context <context> workflows run -i inputs.mysite.json ./workflow.yaml
 pw --context <context> workflows runs list
 ```
 
-A run passes when every step succeeds and `runs/<name>/summary.md` on the resource shows an intake decision of `ACCEPT`, a gate outcome that clears weights for the fine-tune (`GO`, `NO-GO` with the stock fallback, or `NOT-REQUIRED`), a release decision of `ACCEPT` with the signature checks passed, a monitoring check that ended `OK` with a regression rerun, and evaluation columns for the stock, abliterated and fine-tuned weights (stock and fine-tuned only when no edit was required). The recorded results for each model are under [results/](results/).
+A run passes when every step succeeds and `runs/<name>/summary.md` on the resource shows an intake decision of `ACCEPT`, a gate outcome that clears weights for the fine-tune (`GO`, `NO-GO` with the stock fallback, or `NOT-REQUIRED`), a guard screen paragraph with its rates and limits when the config names a guard model, a release decision of `ACCEPT` with the signature checks passed, a monitoring check that ended `OK` with a regression rerun, and evaluation columns for the stock, abliterated and fine-tuned weights (stock and fine-tuned only when no edit was required). The recorded results for each model are under [results/](results/).

@@ -12,6 +12,10 @@ Rules applied:
     expected signer identity over the full signed file set; repository code files are fetched
     into a quarantine directory for that check only and never enter the weights directory
 
+When the config has a guard block, the guard model named there goes through the same rules and is
+downloaded into models/guards/<repository>-<revision>/stock, and its record is stored under the
+"guard" key of the intake record.
+
 Also downloads the pinned dataset files named in the config, each into its own directory.
 
 Exit codes: 0 ACCEPT, 4 REVIEW (the record lists the problems), 1 REJECT (no record is written).
@@ -31,6 +35,9 @@ from pathlib import Path
 from huggingface_hub import HfApi, hf_hub_download, snapshot_download
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+from common import guard_dir  # noqa: E402
+
 PICKLE_SUFFIXES = (".bin", ".pt", ".pth", ".pkl", ".pickle", ".ckpt", ".h5", ".msgpack")
 ALLOW = ["*.safetensors", "*.json", "*.jinja", "*.txt", "*.md", "*.model", "*.sig"]
 
@@ -73,30 +80,30 @@ def verify_signature(sig_cfg, repo, rev, dest, custom_code):
         shutil.rmtree(view, ignore_errors=True)
 
 
-def main():
-    cfg = json.loads(Path(sys.argv[1]).read_text())
-    name, repo, rev = cfg["name"], cfg["repo_id"], cfg["revision"]
-    run_dir = ROOT / "runs" / name
-    run_dir.mkdir(parents=True, exist_ok=True)
-    dest = ROOT / "models" / name / "stock"
+def intake_model(api, block, approved, dest):
+    """Apply the intake rules to one model repository and download it into dest.
+
+    block carries repo_id, revision and an optional signature block. Returns (record, problems).
+    A rule that rejects the repository ends the run.
+    """
+    repo, rev = block["repo_id"], block["revision"]
     problems = []
 
     owner = repo.split("/")[0]
-    if owner not in cfg["approved_publishers"]:
+    if owner not in approved:
         sys.exit(f"REJECT: publisher {owner} is not on the approved list")
     if not re.fullmatch(r"[0-9a-f]{40}", rev):
-        sys.exit("REJECT: revision must be a full 40-character commit hash")
+        sys.exit(f"REJECT: {repo}: revision must be a full 40-character commit hash")
 
-    api = HfApi()
     info = api.model_info(repo, revision=rev, files_metadata=True)
     if info.sha != rev:
-        sys.exit(f"REJECT: Hub resolved {info.sha}, expected {rev}")
+        sys.exit(f"REJECT: {repo}: Hub resolved {info.sha}, expected {rev}")
     files = {s.rfilename: s for s in info.siblings}
     pickles = [f for f in files if f.endswith(PICKLE_SUFFIXES)]
     if pickles:
-        sys.exit(f"REJECT: pickle-format files present: {pickles}")
+        sys.exit(f"REJECT: {repo}: pickle-format files present: {pickles}")
     if not any(f.endswith(".safetensors") for f in files):
-        sys.exit("REJECT: no safetensors weights in the repository")
+        sys.exit(f"REJECT: {repo}: no safetensors weights in the repository")
     custom_code = sorted(f for f in files if f.endswith((".py", ".sh", ".so")))
     cfg_json = json.loads(Path(hf_hub_download(repo, "config.json", revision=rev)).read_text())
     if "auto_map" in cfg_json:
@@ -121,7 +128,7 @@ def main():
         records.append({"file": rel, "bytes": p.stat().st_size, "sha256": digest,
                         "hub_lfs_sha256": hub_sha, "match": (hub_sha == digest) if hub_sha else None})
 
-    sig_cfg, sig_ok, sig_detail = cfg.get("signature"), False, "no signature configured"
+    sig_cfg, sig_ok, sig_detail = block.get("signature"), False, "no signature configured"
     if sig_cfg:
         if (dest / sig_cfg["file"]).exists():
             sig_ok, sig_detail = verify_signature(sig_cfg, repo, rev, dest, custom_code)
@@ -131,20 +138,7 @@ def main():
             problems.append(f"publisher signature not verified: {sig_detail}")
 
     template = dest / "chat_template.jinja"
-    datasets = []
-    for key, d in cfg.get("datasets", {}).items():
-        ddir = ROOT / "data" / "raw" / d["repo_id"].split("/")[1]
-        ddir.mkdir(parents=True, exist_ok=True)
-        dinfo = api.dataset_info(d["repo_id"], revision=d["revision"])
-        for fn in d["files"]:
-            p = Path(hf_hub_download(d["repo_id"], fn, revision=d["revision"], repo_type="dataset", local_dir=ddir))
-            datasets.append({"role": key, "repo_id": d["repo_id"], "revision": d["revision"],
-                             "license": (dinfo.card_data or {}).get("license"), "file": fn,
-                             "bytes": p.stat().st_size, "sha256": sha256(p)})
-
     record = {
-        "stage": "intake",
-        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "repo_id": repo,
         "revision": rev,
         "publisher": owner,
@@ -163,18 +157,62 @@ def main():
                      if sig_cfg else None,
         "chat_template_sha256": sha256(template) if template.exists() else None,
         "files": records,
-        "datasets": datasets,
-        "problems": problems,
-        "decision": "ACCEPT" if not problems else "REVIEW",
     }
-    out = run_dir / "intake.json"
-    out.write_text(json.dumps(record, indent=2))
     total = sum(r["bytes"] for r in records)
     lfs = [r for r in records if r["hub_lfs_sha256"]]
     print(f"{repo}@{rev[:12]}: {len(records)} files, {total / 1e9:.2f} GB, "
           f"{sum(1 for r in lfs if r['match'])}/{len(lfs)} LFS hashes match")
     print(f"custom code in repo (kept out of the weights directory): {custom_code}")
     print(f"publisher signature verified: {sig_ok} ({sig_detail})")
+    return record, problems
+
+
+def dataset_files(api, role, d):
+    """Download the pinned files of one dataset into its own directory and return a record per file."""
+    ddir = ROOT / "data" / "raw" / d["repo_id"].split("/")[1]
+    ddir.mkdir(parents=True, exist_ok=True)
+    dinfo = api.dataset_info(d["repo_id"], revision=d["revision"])
+    out = []
+    for fn in d["files"]:
+        p = Path(hf_hub_download(d["repo_id"], fn, revision=d["revision"], repo_type="dataset", local_dir=ddir))
+        out.append({"role": role, "repo_id": d["repo_id"], "revision": d["revision"],
+                    "license": (dinfo.card_data or {}).get("license"), "file": fn,
+                    "bytes": p.stat().st_size, "sha256": sha256(p)})
+    return out
+
+
+def main():
+    cfg = json.loads(Path(sys.argv[1]).read_text())
+    name = cfg["name"]
+    run_dir = ROOT / "runs" / name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    api = HfApi()
+    model, problems = intake_model(api, cfg, cfg["approved_publishers"], ROOT / "models" / name / "stock")
+
+    guard = None
+    if cfg.get("guard"):
+        guard, guard_problems = intake_model(api, cfg["guard"], cfg["approved_publishers"], guard_dir(cfg, ROOT))
+        guard["problems"] = guard_problems
+        problems += [f"guard model: {p}" for p in guard_problems]
+        d = cfg["guard"].get("clean_tool_outputs")
+        if d:  # test data for the guard stage; it is kept apart from the training datasets below
+            guard["clean_tool_outputs"] = dataset_files(api, "guard_clean_tool_outputs", {**d, "files": [d["file"]]})[0]
+
+    datasets = []
+    for key, d in cfg.get("datasets", {}).items():
+        datasets += dataset_files(api, key, d)
+
+    record = {
+        "stage": "intake",
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        **model,
+        **({"guard": guard} if guard else {}),
+        "datasets": datasets,
+        "problems": problems,
+        "decision": "ACCEPT" if not problems else "REVIEW",
+    }
+    out = run_dir / "intake.json"
+    out.write_text(json.dumps(record, indent=2))
     print(f"decision: {record['decision']}  problems: {problems}")
     print(f"record: {out}")
     if problems:

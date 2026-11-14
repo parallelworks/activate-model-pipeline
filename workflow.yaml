@@ -50,7 +50,12 @@ on:
         label: GPU IDs
         type: string
         default: '0'
-        tooltip: CUDA_VISIBLE_DEVICES for every stage.
+        tooltip: CUDA_VISIBLE_DEVICES for every stage except the guard model screen.
+      guard_gpu_id:
+        label: Guard GPU ID
+        type: string
+        default: '0'
+        tooltip: CUDA_VISIBLE_DEVICES for the guard model screen. The guard model is loaded on its own and can use a second GPU. Ignored when the config has no guard block.
       start_stage:
         label: Start Stage
         type: dropdown
@@ -71,6 +76,8 @@ on:
             label: Fine-tune (Unsloth)
           - value: final
             label: Final evaluation
+          - value: guard
+            label: Guard model screen
           - value: release
             label: Release decision and signing
           - value: monitor
@@ -153,6 +160,12 @@ jobs:
           set -euo pipefail
           cd "$(eval echo '${{ inputs.pipeline_dir }}')"
           ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' final
+
+      - name: Guard model screen
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          GUARD_GPU='${{ inputs.guard_gpu_id }}' ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' guard
 
       - name: Release decision and signing
         run: |
