@@ -13,3 +13,7 @@ inputs.*.json
 !inputs.example.json
 # signing keys never leave the resource
 keys/
+# site deployment files stay on the resource; the example files are the template
+deployments/*.json
+!deployments/example.json
+!deployments/example-tools.json

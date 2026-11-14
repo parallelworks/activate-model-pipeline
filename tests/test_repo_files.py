@@ -142,12 +142,58 @@ class ServeCheck(unittest.TestCase):
             self.assertNotIn("engine start", r.stdout)
             self.assertFalse(started.exists())
 
-    def test_the_workflow_calls_the_script_with_its_inputs(self):
-        text = (ROOT / "workflows" / "serve-check.yaml").read_text()
-        inputs = set(re.findall(r"\$\{\{ inputs\.(\w+)", text))
-        declared = set(re.findall(r"^      (\w+):$", text, re.M))
-        self.assertEqual(inputs - {"resource"}, declared - {"resource"})
-        self.assertIn("./serve_check.sh '${{ inputs.config }}' '${{ inputs.gpu_id }}'", text)
+    def test_the_workflows_call_the_scripts_with_their_inputs(self):
+        calls = {"serve-check.yaml": "./serve_check.sh '${{ inputs.config }}' '${{ inputs.gpu_id }}'",
+                 "serve.yaml": "./serve.sh '${{ inputs.config }}' '${{ inputs.deployment }}' '${{ inputs.gpu_id }}'"}
+        for name, call in calls.items():
+            with self.subTest(workflow=name):
+                text = (ROOT / "workflows" / name).read_text()
+                used = set(re.findall(r"\$\{\{ inputs\.(\w+)", text))
+                declared = set(re.findall(r"^      (\w+):$", text, re.M))
+                self.assertEqual(used, declared)
+                self.assertIn(call, text)
+
+
+class Serve(unittest.TestCase):
+    """The parts of serve.sh that run before the release check."""
+
+    def run_serve(self, *args, **env):
+        return subprocess.run([str(ROOT / "serve.sh"), *args], cwd=ROOT, capture_output=True, text=True,
+                              timeout=120, env={"PATH": "/usr/bin:/bin", **env})
+
+    def deployment(self, tmp, **upstream):
+        d = json.loads((ROOT / "deployments" / "example.json").read_text())
+        d["upstream"].update(upstream)
+        path = Path(tmp) / "deployment.json"
+        path.write_text(json.dumps(d))
+        return str(path)
+
+    def test_missing_arguments_exit_2(self):
+        for args in ((), ("configs/granite-4.2-3b.json",), ("configs/granite-4.2-3b.json", "deployments/no-such.json")):
+            with self.subTest(args=args):
+                r = self.run_serve(*args)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("usage: serve.sh", r.stdout)
+
+    def test_an_engine_endpoint_off_loopback_exits_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for url in ("http://192.0.2.10:8001/v1", "https://127.0.0.1:8001/v1", "http://127.0.0.1/v1", "http://127.0.0.1:8001"):
+                with self.subTest(url=url):
+                    r = self.run_serve("configs/granite-4.2-3b.json", self.deployment(tmp, url=url))
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertIn("upstream.url must be http://127.0.0.1:<port>/v1", r.stderr)
+                    self.assertNotIn("release check", r.stdout)
+
+    def test_a_deployment_file_with_a_problem_exits_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = json.loads((ROOT / "deployments" / "example.json").read_text())
+            d["clients"][0]["profile"] = "no-such-profile"
+            path = Path(tmp) / "deployment.json"
+            path.write_text(json.dumps(d))
+            r = self.run_serve("configs/granite-4.2-3b.json", str(path))
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("deployment cannot be served", r.stderr)
+            self.assertNotIn("release check", r.stdout)
 
 
 if __name__ == "__main__":
