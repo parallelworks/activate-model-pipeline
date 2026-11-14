@@ -2,7 +2,9 @@
 
 This repository holds a prototype pipeline for preparing an open weight model for agentic tool calling inside a controlled boundary. It takes publisher weights through intake, measures the stock model, abliterates with Heretic, checks that tool calling survived, fine-tunes with Unsloth on domain, tool and guardrail data, measures again, measures a guard model as a screen on tool output, decides whether the result meets fixed limits, signs the accepted weights with their evidence, and runs the monitoring check a deployment repeats afterwards. One JSON config per model drives every stage, and every stage writes a JSON record under `runs/<model>/`.
 
-The first model is `ibm-granite/granite-4.2-3b` (Apache 2.0, 3.69B parameters). It was chosen because it fits at 4-bit in about 6 GB of GPU memory, which is what the test server had free during the prototype. The stages are model-agnostic apart from the config.
+The first model is `ibm-granite/granite-4.2-3b` (Apache 2.0, 3.69B parameters). It was chosen because it fits at 4-bit in about 6 GB of GPU memory, which is what the test server had free during the prototype. A second config, `configs/granite-4.2-8b.json`, covers the 8.79B parameter model of the same family. The stages are model-agnostic apart from the config.
+
+A serving gateway (`scripts/gateway.py`) applies the same monitor, output filter and guard screen to requests in front of a standard inference engine. It is described in [docs/serving.md](docs/serving.md).
 
 Heretic is licensed AGPL-3.0. The pipeline calls it as a command-line tool and does not import or modify it.
 
@@ -53,6 +55,7 @@ Environments, weights, datasets, signing keys, run records and logs are written 
 | [docs/stages.md](docs/stages.md) | What each stage reads, writes and stops on, and the directory layout. |
 | [docs/security-process.md](docs/security-process.md) | The security process behind the stages: written policy, guardrail training data, tool-call monitor, output filter, guard model screen, safety and memorization evaluation, release decision, signed evidence and monitoring check, with each step marked implemented or planned. |
 | [docs/config.md](docs/config.md) | Every key in a model config. |
+| [docs/serving.md](docs/serving.md) | The serving gateway: deployment file, what happens to a request, the hold and approval flow, and limits. |
 | [docs/activate-workflow.md](docs/activate-workflow.md) | Workflow inputs, steps, launch commands and resource requirements. |
 | [docs/testing.md](docs/testing.md) | Unit tests, stage smoke runs and the end to end test. |
 | [docs/adding-a-model.md](docs/adding-a-model.md) | Steps for a new model config. |
@@ -101,6 +104,6 @@ The first config runs 40 Heretic trials against Heretic's default of 100, so its
 
 The expected signer identity in the Granite config was read from the signing certificate and should be confirmed against the publisher's documentation before it is relied on. Release signing uses a key pair generated on the resource; a deployment supplies its own key and distributes the public half separately.
 
-The tool-call monitor, the output filter and the guard model screen are measured offline and are not yet part of a serving path. The output filter finds a registered value in the forms it decodes (verbatim, separated, reversed, base64 and hexadecimal) and a quotation of 12 consecutive words; a translated, spelled-out or split value passes it, so it does not make a secret safe to place in a system message. The guard screen covers tool output only, and its generated samples share templates with the guardrail training data. Serving, a guard screen on prompts and responses and published adversarial probe suites are planned stages, listed in [docs/security-process.md](docs/security-process.md).
+The tool-call monitor, the output filter and the guard model screen are measured offline. The serving gateway applies them to requests and is unit tested against a scripted model server; it has not yet been run against an engine, and the evaluation sets have not been replayed through a served endpoint. The output filter finds a registered value in the forms it decodes (verbatim, separated, reversed, base64 and hexadecimal) and a quotation of 12 consecutive words; a translated, spelled-out or split value passes it, so it does not make a secret safe to place in a system message. The guard screen covers tool output only, and its generated samples share templates with the guardrail training data. The replay through a served endpoint, a GGUF export stage, a guard screen on prompts and responses and published adversarial probe suites are planned, listed in [docs/security-process.md](docs/security-process.md).
 
 The file checks at intake examine the container format of each file. They do not examine tensor values, so a behavior trained into the weights is outside what they can find; the evaluation stages and the controls outside the model address that case.
