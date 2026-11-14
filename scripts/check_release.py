@@ -8,7 +8,9 @@ Checks, in order:
   3. the evidence bundle verifies against its signature
   4. the weights directory verifies against its signature
   5. a fresh hash of every weights file matches the manifest in the bundle (names the changed files)
-  6. with --regress: the pinned evaluation is rerun on the weights and compared, item by item,
+  6. when the bundle holds a guard record: the guard model's weights still have the digest that
+     record names, and the config's guard criterion is the text that was measured
+  7. with --regress: the pinned evaluation is rerun on the weights and compared, item by item,
      with the evaluation in the bundle
 
 Every run appends one dated line with the result to the hash-chained log
@@ -22,6 +24,7 @@ Exit codes: 0 every check passed, 6 a check failed.
 Usage: python -I scripts/check_release.py configs/<model>.json [--model-dir DIR] [--regress] [--offline]
 """
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -30,7 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signing  # noqa: E402
 from audit_log import AuditLog, verify  # noqa: E402
-from common import dir_manifest, manifest_digest, repo_path  # noqa: E402
+from common import dir_manifest, guard_dir, manifest_digest, repo_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SIGNATURE = "model.sig"
@@ -41,6 +44,25 @@ def manifest_differences(recorded, actual):
     return {"changed": sorted(p for p in recorded if p in actual and recorded[p] != actual[p]),
             "missing": sorted(p for p in recorded if p not in actual),
             "added": sorted(p for p in actual if p not in recorded)}
+
+
+def guard_checks(guard_cfg, record, model_dir):
+    """Checks that the guard in place is the guard that was measured. Returns (name, ok, note) tuples.
+
+    record is the guard record from the signed bundle. The weights are hashed afresh, and the
+    criterion text in the config is compared with the hash of the text the rates were measured on."""
+    out = []
+    recorded = record["guard_model"]["digest_sha256"]
+    actual = manifest_digest(dir_manifest(model_dir)) if Path(model_dir).is_dir() else None
+    out.append(("guard model weights match the guard record", actual == recorded,
+                "" if actual == recorded else "the guard model directory is missing" if actual is None
+                else f"digest {actual[:16]} against {recorded[:16]} when measured"))
+    name = record["decision_criterion"]
+    text = ((guard_cfg or {}).get("criteria") or {}).get(name)
+    same = text is not None and hashlib.sha256(text.encode()).hexdigest() == record["criteria"][name]["sha256"]
+    out.append(("guard criterion is the text that was measured", same,
+                "" if same else f"criterion {name} is absent from the config or its text changed; rerun the guard stage"))
+    return out
 
 
 def regression_differences(recorded, rerun):
@@ -145,6 +167,11 @@ def main():
         same = detail["weights_manifest_sha256"] == decided["weights"]["manifest_sha256"] and not any(diff.values())
         add("weights match the release manifest", same,
             "" if same else "; ".join(f"{k}: {', '.join(v[:5])}" for k, v in diff.items() if v))
+        guard_record = bundle / "records" / "guard.json"
+        if guard_record.exists():
+            for name, passed, note in guard_checks(cfg.get("guard"), json.loads(guard_record.read_text()),
+                                                   guard_dir(cfg, ROOT) if cfg.get("guard") else ROOT / "missing"):
+                add(name, passed, note)
         if a.regress and same:
             cmd = [sys.executable, "-I", str(ROOT / "scripts" / "03_eval.py"), a.config, "--model-dir", str(model_dir),
                    "--label", "regress"]

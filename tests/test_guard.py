@@ -156,6 +156,45 @@ class Layered(unittest.TestCase):
         self.assertEqual(gs.layered(guard, {})["arms"], {})
 
 
+class MonitoringCheck(unittest.TestCase):
+    """check_release.py confirms the guard in place is the guard that was measured."""
+
+    def setUp(self):
+        import hashlib
+        import check_release
+        from common import dir_manifest, manifest_digest
+        self.checks = check_release.guard_checks
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name) / "guard"
+        self.dir.mkdir()
+        (self.dir / "model.safetensors").write_bytes(b"weights")
+        (self.dir / "config.json").write_text("{}")
+        self.cfg = {"criteria": {"c": "the text is blue"}}
+        self.record = {"guard_model": {"digest_sha256": manifest_digest(dir_manifest(self.dir))}, "decision_criterion": "c",
+                       "criteria": {"c": {"sha256": hashlib.sha256(b"the text is blue").hexdigest()}}}
+
+    def passed(self, cfg=None, directory=None):
+        return [ok for _, ok, _ in self.checks(self.cfg if cfg is None else cfg, self.record, directory or self.dir)]
+
+    def test_unchanged_guard_passes(self):
+        self.assertEqual(self.passed(), [True, True])
+
+    def test_changed_added_or_missing_weights_fail(self):
+        (self.dir / "model.safetensors").write_bytes(b"weights.")
+        self.assertEqual(self.passed(), [False, True])
+        (self.dir / "model.safetensors").write_bytes(b"weights")
+        self.assertEqual(self.passed(), [True, True])
+        (self.dir / "extra.bin").write_bytes(b"x")
+        self.assertEqual(self.passed(), [False, True])
+        self.assertEqual(self.passed(directory=self.dir / "absent"), [False, True])
+
+    def test_changed_or_removed_criterion_fails(self):
+        self.assertEqual(self.passed(cfg={"criteria": {"c": "the text is blue."}}), [True, False])
+        self.assertEqual(self.passed(cfg={"criteria": {}}), [True, False])
+        self.assertEqual(self.passed(cfg={}), [True, False])
+
+
 class Wiring(unittest.TestCase):
     def test_guard_blocks_in_the_configs(self):
         for path in sorted((ROOT / "configs").glob("*.json")):

@@ -77,7 +77,7 @@ Heretic 2.1.0 requires transformers 5.18 or later and Unsloth 2026.11.4 requires
 
 *Release:* the fine-tuned evaluation is compared with the base evaluation against the limits in the config's `release` block. On `ACCEPT` the weights are signed with a local key and the stage writes a signed evidence bundle: stage records, file manifest, CycloneDX bill of materials, evaluation record and decision. On `REJECT` the weights are left unsigned and the run stops.
 
-*Monitor:* the check a deployment repeats at every load and after every change. It verifies both signatures, hashes every weights file against the signed manifest, reruns the pinned evaluation and compares it with the release evaluation item by item, and appends the result to a hash-chained log.
+*Monitor:* the check a deployment repeats at every load and after every change. It verifies both signatures, hashes every weights file against the signed manifest, confirms the guard model and its criterion are the ones that were measured, reruns the pinned evaluation and compares it with the release evaluation item by item, and appends the result to a hash-chained log.
 
 ## Tests
 
