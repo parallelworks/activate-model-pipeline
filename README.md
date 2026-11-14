@@ -54,6 +54,7 @@ Environments, weights, datasets, signing keys, run records and logs are written 
 | [docs/adding-a-model.md](docs/adding-a-model.md) | Steps for a new model config. |
 | [docs/heretic-notes.md](docs/heretic-notes.md) | Heretic flags, checkpoint handling and observed behavior. |
 | [docs/results/](docs/results/) | Recorded results per model. |
+| [docs/go-handoff.md](docs/go-handoff.md) | Plan for packaging the pipeline as a Go binary, with the practices taken from the ACTIVATE Studio port. |
 | [schemas/README.md](schemas/README.md) | Source and hashes of the CycloneDX schema files the release stage validates against. |
 
 ## Environments
