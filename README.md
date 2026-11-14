@@ -6,6 +6,10 @@ The first model is `ibm-granite/granite-4.2-3b` (Apache 2.0, 3.69B parameters). 
 
 Heretic is licensed AGPL-3.0. The pipeline calls it as a command-line tool and does not import or modify it.
 
+## License
+
+Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). The models, datasets and tools the pipeline downloads keep their own licenses.
+
 ## Stages
 
 | Stage | Script | Environment | Record |
