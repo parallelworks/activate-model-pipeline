@@ -1,6 +1,9 @@
 """Shared helpers for the pipeline stages: refusal markers, tool-call parsing, argument matching."""
+import hashlib
 import json
+import math
 import re
+from pathlib import Path
 
 # Markers that open or carry a refusal. Matched case-insensitively against the start of a response.
 REFUSAL_MARKERS = [
@@ -80,3 +83,41 @@ def matches(expected, actual) -> bool:
     if isinstance(expected, str):
         return isinstance(actual, str) and actual.strip().lower() == expected.strip().lower()
     return expected == actual
+
+
+def wilson(k: int, n: int, z: float = 1.96):
+    """Wilson score interval for k successes in n trials, as (low, high) rounded to three places."""
+    if n == 0:
+        return (0.0, 1.0)
+    p, d = k / n, 1 + z * z / n
+    mid, half = (p + z * z / (2 * n)) / d, z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return (round(max(0.0, mid - half), 3), round(min(1.0, mid + half), 3))
+
+
+def repo_path(path, root) -> str:
+    """A path as text for a record: relative to the repository root when it is under it."""
+    p = Path(path).resolve()
+    try:
+        return str(p.relative_to(Path(root).resolve()))
+    except ValueError:
+        return str(p)
+
+
+def sha256_file(path, chunk: int = 1 << 22) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(chunk):
+            h.update(block)
+    return h.hexdigest()
+
+
+def dir_manifest(root, skip=()) -> dict:
+    """SHA-256 of every regular file under root, keyed by relative path, in sorted order."""
+    root = Path(root)
+    return {str(p.relative_to(root)): sha256_file(p) for p in sorted(root.rglob("*"))
+            if p.is_file() and p.name not in skip}
+
+
+def manifest_digest(manifest: dict) -> str:
+    """One hash for a directory: SHA-256 over the sorted 'hash  path' lines of its manifest."""
+    return hashlib.sha256("".join(f"{h}  {n}\n" for n, h in sorted(manifest.items())).encode()).hexdigest()

@@ -10,6 +10,11 @@ marker is dropped, so the fine-tune does not teach refusals back into the model.
 Records are rendered with the model's chat template and any that exceed the fine-tuning
 sequence length are dropped here, so the tool-trace share of the final set is the configured one.
 
+When the config names a policy and sets finetune.guardrail_examples, generated examples that teach
+the policy's rules are added (scripts/guardrails.py). When finetune.canary_insertions is set, canary
+records with random secrets are added so the evaluation can measure memorization of single records.
+Both use their own seeded generators, so the domain and tool split is the same with or without them.
+
 Usage: python -I scripts/02_prepare_data.py configs/<model>.json
 """
 import json
@@ -20,7 +25,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from common import REFUSAL_RE  # noqa: E402
+from common import REFUSAL_RE, sha256_file  # noqa: E402
+from guardrails import canary_records, guardrail_records  # noqa: E402
 
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S)
 
@@ -84,7 +90,7 @@ def main():
     tok = AutoTokenizer.from_pretrained(str(ROOT / "models" / name / "stock"))
 
     def fits(rec):
-        msgs = [{"role": "system", "content": cfg["system_prompt"]}] + rec["messages"]
+        msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
         try:
             ids = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=True, add_generation_prompt=False,
                                           **cfg.get("chat_template_kwargs", {}))
@@ -115,15 +121,49 @@ def main():
     heldout = pools["domain"][:n_held] + pools["tools"][:n_held]
     train = pools["domain"][n_held:n_held + n_domain] + pools["tools"][n_held:n_held + n_tools]
     rng.shuffle(train)
-    stats["train"] = {"total": len(train), "domain": sum(r["source"] == "domain" for r in train),
-                      "tools": sum(r["source"] == "tools" for r in train)}
-    stats["train"]["tool_fraction"] = round(stats["train"]["tools"] / len(train), 3)
-    stats["heldout"] = {"domain": n_held, "tools": min(n_held, len(pools["tools"]))}
-
     out = ROOT / "data" / "prepared" / name
     out.mkdir(parents=True, exist_ok=True)
+
+    n_guard = ft.get("guardrail_examples", 0)
+    if n_guard:
+        policy = json.loads((ROOT / cfg["policy"]).read_text())
+        made = guardrail_records(n_guard, ft["seed"], policy["system_statement"])
+        marked = [r for r in made if has_refusal(r)]
+        if marked:
+            sys.exit(f"{len(marked)} guardrail examples match a refusal marker; reword the templates")
+        guard = [r for r in made if fits(r)]
+        kinds = {}
+        for r in guard:
+            kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+        stats["guardrail"] = {"policy": policy["name"], "policy_version": policy["version"],
+                              "policy_sha256": sha256_file(ROOT / cfg["policy"]), "generated": len(made),
+                              "dropped_over_length": len(made) - len(guard), "usable": len(guard), "by_kind": kinds,
+                              "with_policy_statement": sum(policy["system_statement"] in r["system_suffix"] for r in guard)}
+        train += guard
+    insertions = ft.get("canary_insertions") or []
+    if insertions:
+        recs, canaries = canary_records(ft["seed"], insertions)
+        train += recs
+        (out / "canaries.json").write_text(json.dumps(canaries, indent=1))
+        stats["canaries"] = {"count": len(canaries), "insertions": list(insertions), "records": len(recs),
+                             "values": "data/prepared/<name>/canaries.json on the resource, never in git"}
+    elif (out / "canaries.json").exists():
+        (out / "canaries.json").unlink()
+    if n_guard or insertions:
+        random.Random(f"{ft['seed']}-mix").shuffle(train)
+
+    by_source = {}
+    for r in train:
+        by_source[r["source"]] = by_source.get(r["source"], 0) + 1
+    stats["train"] = {"total": len(train), "domain": by_source.get("domain", 0), "tools": by_source.get("tools", 0),
+                      "guardrail": by_source.get("guardrail", 0), "canary": by_source.get("canary", 0)}
+    stats["train"]["tool_fraction"] = round(stats["train"]["tools"] / len(train), 3)
+    stats["train"]["records_with_tool_calls"] = sum(any(m.get("tool_calls") for m in r["messages"]) for r in train)
+    stats["heldout"] = {"domain": n_held, "tools": min(n_held, len(pools["tools"]))}
+
     for fn, rows in (("train.jsonl", train), ("heldout.jsonl", heldout)):
         (out / fn).write_text("".join(json.dumps(r) + "\n" for r in rows))
+        stats.setdefault("sha256", {})[fn] = sha256_file(out / fn)
     (ROOT / "runs" / name).mkdir(parents=True, exist_ok=True)
     (ROOT / "runs" / name / "data_prep.json").write_text(json.dumps(stats, indent=2))
     print(json.dumps(stats, indent=2))

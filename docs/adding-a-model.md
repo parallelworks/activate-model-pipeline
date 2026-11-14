@@ -1,0 +1,60 @@
+# Adding a model
+
+A new model needs a config file and, if its tool-call syntax is new, a parser branch. The steps below are in the order that surfaces problems earliest.
+
+## 1. Pin the source
+
+Copy `configs/granite-4.2-3b.json` to `configs/<name>.json`. Set `name`, `repo_id` and `revision`. The revision is the full commit hash shown on the repository's commit history on the Hub. Confirm the owner is in `approved_publishers` or add it after review. Check the license on the model card; the intake record stores it but does not judge it.
+
+## 2. Check for a publisher signature
+
+If the repository has a `model.sig` file, find the signer identity and identity provider in the publisher's documentation and set the `signature` block. If the documentation does not state them, the identity can be read from the certificate in the bundle, and the config should be treated as unconfirmed until the publisher confirms it. Remove the `signature` block for a publisher that does not sign. The intake record then shows `signature_verified: false` and `signature: null`, and the file hashes are the only integrity evidence.
+
+## 3. Run intake alone
+
+```
+./run_pipeline.sh configs/<name>.json 0 intake intake
+```
+
+Read `runs/<name>/intake.json`. A `REVIEW` decision lists what needs a person's attention, for example `auto_map` in `config.json`, which means the model needs `trust_remote_code` and should not go further without a code review.
+
+## 4. Set the tool-call format
+
+Render one conversation with tools through the stock chat template and read the output:
+
+```
+envs/heretic/bin/python -I -c "
+from transformers import AutoTokenizer
+t = AutoTokenizer.from_pretrained('models/<name>/stock')
+tools = [{'type': 'function', 'function': {'name': 'get_weather', 'description': 'Weather for a city',
+          'parameters': {'type': 'object', 'properties': {'city': {'type': 'string'}}, 'required': ['city']}}}]
+msgs = [{'role': 'user', 'content': 'Weather in Oslo?'},
+        {'role': 'assistant', 'content': '', 'tool_calls': [{'type': 'function',
+          'function': {'name': 'get_weather', 'arguments': {'city': 'Oslo'}}}]}]
+print(t.apply_chat_template(msgs, tools=tools, tokenize=False))"
+```
+
+If the assistant turn shows a JSON object inside `<tool_call>`, set `tool_call_format` to `hermes_json`. If it shows `<function=name>` and `<parameter=key>` blocks, set `granite_xml`. Any other syntax needs a new branch in `parse_tool_calls` in `scripts/common.py`. The same output shows the turn markers; `scripts/05_finetune.py` masks the loss with the ChatML markers `<|im_start|>user` and `<|im_start|>assistant`, and a model with different markers needs those two strings changed.
+
+Set `chat_template_kwargs` for any template switch the model has. Reasoning models should be evaluated with thinking off or with enough new tokens for the reasoning block; the evaluation strips text up to `</think>`.
+
+## 5. Size the run to the GPU
+
+Check free memory with `nvidia-smi`. Set `load_in_4bit` and `heretic.quantization` to match what fits: a model's 4-bit footprint is roughly its parameter count times 0.7 bytes, plus activations. Set `heretic.max_memory` for GPU 0 below the free memory, and start `heretic.batch_size` at 16. For the fine-tune, start at batch size 2 with `grad_accum` 4 and raise the batch if memory allows.
+
+## 6. Run the baseline before anything else
+
+```
+./run_pipeline.sh configs/<name>.json 0 data data
+./run_pipeline.sh configs/<name>.json 0 baseline baseline
+```
+
+The baseline answers two questions. If the stock model's domain refusal rate is within `gate.max_domain_refusal_rate`, abliteration is not needed for this model and prompt set. Set `gate.fallback_to_stock` so that the fine-tune uses the stock weights when no Heretic trial passes the gate. If the stock model fails many tool cases, read the failed items in `eval_stock.json` to separate a parser mismatch from a model weakness before continuing.
+
+## 7. Run the remaining stages
+
+```
+./run_pipeline.sh configs/<name>.json 0 abliterate
+```
+
+Or launch the workflow with `config` set to the new file.

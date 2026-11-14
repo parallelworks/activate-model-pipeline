@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Stage 5, fine-tuning. QLoRA with Unsloth on the abliterated weights.
+"""Stage 5, fine-tuning. QLoRA with Unsloth on the weights the gate cleared.
 
 Training text is rendered with the model's own chat template, tool calls included, and the loss
 is taken on assistant turns only. Saves the LoRA adapter and a merged full-precision copy.
 
-Usage: python scripts/05_finetune.py configs/<model>.json [--base models/<name>/abliterated]
+Without --base the stage reads runs/<name>/gate.json and uses the weights named there
+(finetune_base), and it stops when the gate has cleared none.
+
+Usage: python scripts/05_finetune.py configs/<model>.json [--base models/<name>/<weights>]
 """
 import unsloth  # noqa: F401  (must be imported before transformers)
 from unsloth import FastLanguageModel
@@ -12,6 +15,7 @@ from unsloth.chat_templates import train_on_responses_only
 
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -20,6 +24,8 @@ from datasets import Dataset
 from trl import SFTConfig, SFTTrainer
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+from common import repo_path  # noqa: E402
 
 
 def main():
@@ -37,7 +43,16 @@ def main():
         ft["max_steps"] = a.max_steps
     if a.batch_size:
         ft["batch_size"] = a.batch_size
-    base = Path(a.base) if a.base else ROOT / "models" / name / "abliterated"
+    if a.base:
+        base = Path(a.base)
+    else:
+        gate_path = ROOT / "runs" / name / "gate.json"
+        cleared = json.loads(gate_path.read_text()).get("finetune_base") if gate_path.exists() else None
+        if not cleared:
+            sys.exit(f"the gate has cleared no weights for the fine-tune (see {gate_path}); "
+                     "run the gate stage, or pass --base for a run outside the pipeline")
+        base = ROOT / "models" / name / cleared
+    print(f"fine-tune base: {base}")
     lora_dir = ROOT / "models" / name / f"finetuned-lora{a.tag}"
     merged_dir = ROOT / "models" / name / f"finetuned{a.tag}"
     t0 = time.time()
@@ -52,7 +67,7 @@ def main():
     rows, skipped = [], 0
     for line in (ROOT / "data" / "prepared" / name / "train.jsonl").read_text().splitlines():
         rec = json.loads(line)
-        msgs = [{"role": "system", "content": cfg["system_prompt"]}] + rec["messages"]
+        msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
         text = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
                                        **cfg.get("chat_template_kwargs", {}))
         if len(tok(text, add_special_tokens=False)["input_ids"]) > ft["max_seq_length"]:
@@ -60,7 +75,10 @@ def main():
             continue
         rows.append({"text": text, "source": rec["source"]})
     n_tools = sum(r["source"] == "tools" for r in rows)
-    print(f"training rows {len(rows)} (tools {n_tools}, {n_tools / len(rows):.0%}); skipped over length {skipped}")
+    by_source = {}
+    for r in rows:
+        by_source[r["source"]] = by_source.get(r["source"], 0) + 1
+    print(f"training rows {len(rows)} {by_source}; skipped over length {skipped}")
     ds = Dataset.from_list([{"text": r["text"]} for r in rows])
 
     trainer = SFTTrainer(
@@ -82,17 +100,18 @@ def main():
     merged = None
     if not a.skip_merge:
         model.save_pretrained_merged(str(merged_dir), tok, save_method="merged_16bit")
-        merged = str(merged_dir)
+        merged = repo_path(merged_dir, ROOT)
 
     record = {
-        "stage": "finetune", "tool": f"unsloth {unsloth.__version__}", "base": str(base),
+        "stage": "finetune", "tool": f"unsloth {unsloth.__version__}", "base": repo_path(base, ROOT), "base_label": base.name,
         "method": "QLoRA, 4-bit base" if cfg.get("load_in_4bit") else "LoRA", "settings": ft,
         "rows": len(rows), "tool_rows": n_tools, "tool_fraction": round(n_tools / len(rows), 3),
+        "rows_by_source": by_source,
         "skipped_over_length": skipped, "steps": result.global_step,
         "final_train_loss": round(result.training_loss, 4),
         "loss_curve": [{"step": h["step"], "loss": round(h["loss"], 4)} for h in trainer.state.log_history if "loss" in h],
         "train_seconds": round(train_seconds, 1), "peak_gpu_memory_gb": round(peak, 2),
-        "adapter": str(lora_dir), "merged": merged, "total_seconds": round(time.time() - t0, 1),
+        "adapter": repo_path(lora_dir, ROOT), "merged": merged, "total_seconds": round(time.time() - t0, 1),
     }
     (ROOT / "runs" / name / f"finetune{a.tag}.json").write_text(json.dumps(record, indent=2))
     print(json.dumps({k: v for k, v in record.items() if k != "loss_curve"}, indent=2))

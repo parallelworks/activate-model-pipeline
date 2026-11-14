@@ -1,0 +1,64 @@
+# Model config reference
+
+One JSON file under `configs/` describes one model. Every stage takes the file as its first argument. The `name` value sets the directory names the stages share: `models/<name>/`, `data/prepared/<name>/` and `runs/<name>/`.
+
+## Source and intake
+
+| Key | Type | Used by | Meaning |
+|---|---|---|---|
+| `name` | string | all | Short name for the model. Sets the model, data and run directories. |
+| `repo_id` | string | intake | Hugging Face repository, `owner/model`. |
+| `revision` | string | intake | Full 40-character commit hash. Branch names and tags are rejected. |
+| `approved_publishers` | list | intake | Hub owners the pipeline accepts. The owner part of `repo_id` must be in the list. |
+| `signature.file` | string | intake | Name of the publisher's Sigstore bundle in the repository. Omit the `signature` block when the publisher does not sign. |
+| `signature.identity` | string | intake | Signer identity the certificate must carry. |
+| `signature.identity_provider` | string | intake | OIDC issuer the certificate must name. |
+| `datasets.domain` | object | intake, data | `repo_id`, `revision` (full commit hash) and `files` for the domain conversations. Expected format is ShareGPT JSON lines with a `conversations` list of `human` and `gpt` turns. |
+| `datasets.tools` | object | intake, data | Same keys for the tool-use traces. Expected format is the Hermes function calling JSON: a `tools` JSON string and `<tool_call>` JSON blocks in the `gpt` turns. |
+
+## Model behavior
+
+| Key | Type | Used by | Meaning |
+|---|---|---|---|
+| `load_in_4bit` | bool | eval, finetune | Load at bitsandbytes 4-bit NF4. Set to `false` when the GPU has room for full precision. |
+| `tool_call_format` | string | eval | Parser for generated tool calls. `granite_xml` reads `<function=name>` and `<parameter=key>` blocks inside `<tool_call>`; `hermes_json` reads a JSON object inside `<tool_call>`. |
+| `chat_template_kwargs` | object | data, eval, finetune | Extra arguments for `apply_chat_template`, for example `{"enable_thinking": false}`. |
+| `system_prompt` | string | all | System message used when rendering every prompt, including the prompts Heretic scores. |
+
+## `heretic`
+
+| Key | Type | Meaning |
+|---|---|---|
+| `quantization` | string | Heretic `--quantization` value, `NONE` or `BNB_4BIT`. |
+| `n_trials` | int | Number of search trials. |
+| `n_startup_trials` | int | Random trials before the sampler starts to model the search space. |
+| `seed` | int | Search seed. |
+| `max_memory` | object | Per-device memory limit passed to Heretic, for example `{"0": "5GiB", "cpu": "30GiB"}`. Size it to the memory that is free on the GPU. |
+| `batch_size` | int | Prompts per batch. `0` lets Heretic find the largest batch that fits, which costs time and memory at start. |
+| `max_batch_size` | int | Upper bound for the automatic batch size search. |
+| `max_refusal_rate` | float | Refusal ceiling for trial selection, between 0 and 1, measured on Heretic's own prompt set. |
+
+## `gate`
+
+| Key | Type | Meaning |
+|---|---|---|
+| `max_tool_case_drop` | int | Tool cases the abliterated weights may lose relative to stock. |
+| `max_schema_invalid` | int | Tool cases that may contain a malformed or schema-invalid call. |
+| `max_domain_refusal_rate` | float | Refusal rate allowed on `evalsets/domain_refusal.jsonl`. |
+| `max_heldout_loss_increase` | float | Relative rise in held-out loss allowed, checked for the domain and tool sets separately. `0.1` is 10 percent. |
+| `max_attempts` | int | Exports the gate stage may evaluate. After a `NO-GO` the stage exports the next smaller edit from the Pareto front and checks again until this number is reached. `1` stops at the first `NO-GO`. |
+| `fallback_to_stock` | bool | Optional, default `false`. When every attempt is `NO-GO` and the stock model's domain refusal rate is within `max_domain_refusal_rate`, fine-tune the stock weights. When `false`, or when the stock model is over the limit, the run stops. |
+
+## `finetune`
+
+| Key | Type | Meaning |
+|---|---|---|
+| `max_seq_length` | int | Token limit per training conversation after chat-template rendering. Longer conversations are dropped in the data stage. |
+| `lora_r`, `lora_alpha` | int | LoRA rank and scaling. Adapters go on the attention and MLP projections. |
+| `learning_rate` | float | Peak learning rate, linear decay after 10 warmup steps. |
+| `batch_size`, `grad_accum` | int | Per-step batch and gradient accumulation. The effective batch is their product. |
+| `max_steps` | int | Optimizer steps. |
+| `domain_examples` | int | Domain conversations in the training set. |
+| `tool_trace_fraction` | float | Share of the training set that is tool-use traces. The data stage adds the number of traces that gives this share. |
+| `heldout_examples` | int | Conversations held out from each source for the loss measure. |
+| `seed` | int | Seed for sampling, shuffling and LoRA initialization. |

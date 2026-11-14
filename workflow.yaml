@@ -2,13 +2,16 @@ permissions:
   - '*'
 
 # Open weight model pipeline: intake, baseline evaluation, Heretic abliteration,
-# gate, Unsloth fine-tune, final evaluation, report.
+# gate, Unsloth fine-tune, final evaluation, release decision and signing,
+# monitoring check, report.
 #
 # Each stage is one step, so the run record shows per-stage output and timing.
 # Every stage reads one model config (configs/<model>.json) and writes a JSON
 # record under runs/<model>/ in the pipeline directory on the resource. The
 # gate step fails the run when the abliterated weights miss a limit in the
-# config's "gate" block, so damaged weights are never fine-tuned.
+# config's "gate" block, so damaged weights are never fine-tuned. The release
+# step fails the run when the fine-tuned weights miss a limit in the config's
+# "release" block, and the weights are then left unsigned.
 #
 # The first step clones the pipeline repository into the pipeline directory on
 # the resource, or updates an existing clone. The second step builds the stage
@@ -68,6 +71,10 @@ on:
             label: Fine-tune (Unsloth)
           - value: final
             label: Final evaluation
+          - value: release
+            label: Release decision and signing
+          - value: monitor
+            label: Monitoring check
           - value: report
             label: Report only
 
@@ -102,6 +109,8 @@ jobs:
           envs/heretic/bin/heretic --help > /dev/null
           envs/unsloth/bin/python -c 'import importlib.metadata as m; print("unsloth", m.version("unsloth"))'
           envs/heretic/bin/python -c 'import importlib.metadata as m; print("heretic-llm", m.version("heretic-llm"))'
+          envs/signing/bin/python -c 'import importlib.metadata as m; print("model-signing", m.version("model-signing"))'
+          openssl version
 
       - name: Intake
         run: |
@@ -144,6 +153,18 @@ jobs:
           set -euo pipefail
           cd "$(eval echo '${{ inputs.pipeline_dir }}')"
           ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' final
+
+      - name: Release decision and signing
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' release
+
+      - name: Monitoring check
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' monitor
 
       - name: Report
         run: |

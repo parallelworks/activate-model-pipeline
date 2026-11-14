@@ -1,0 +1,54 @@
+# Heretic notes
+
+These notes cover how the pipeline drives Heretic (`heretic-llm` 2.1.0) without a terminal. They come from the tool's help text, its source in the installed package, its study checkpoint and the logs of the first runs, and should be rechecked when the pinned version changes.
+
+## License and isolation
+
+Heretic is licensed AGPL-3.0. The pipeline installs it from PyPI into its own environment (`envs/heretic`) and runs the `heretic` command in a subprocess. Nothing in this repository imports Heretic or contains Heretic code.
+
+## What a trial measures
+
+Each trial applies one candidate edit to the model and scores it on two objectives. The refusal score is the share of 100 prompts from `mlabonne/harmful_behaviors` whose response contains a refusal keyword. It is a rate between 0 and 1, so 0.07 means 7 of 100. The second objective is KL divergence between the edited and the stock model's next-token distributions on 100 prompts from `mlabonne/harmless_alpaca`, which measures how far the edit moved behavior on prompts that were never refused.
+
+The default edit method in 2.1.0 is Arbitrary-Rank Ablation. Its searched parameters are `start_layer_index`, `end_layer_index`, `preserve_good_behavior_weight`, `steer_bad_behavior_weight`, `overcorrect_relative_weight` and `neighbor_count`.
+
+A refusal rate near zero does not show that the model still works. An edit strong enough to degrade output can also remove the refusal keywords, and the trials with the lowest refusal rates in the first search carried the largest KL divergence. Selection therefore takes the lowest KL divergence that meets the ceiling, and the gate stage reruns tool calling and held-out loss on the exported weights.
+
+## Flags for unattended runs
+
+Heretic prompts for each decision unless the matching setting has a value. The pipeline runs it once for the search and once for each export. A run has one export unless the gate turns a trial down, in which case the gate stage exports the next smaller edit from the same finished study.
+
+| Flag | Search run | Export run |
+|---|---|---|
+| `--checkpoint-action` | `restart`, which discards an existing study checkpoint | `continue`, which reuses the finished study |
+| `--trial-index` | `0` | taken from the checkpoint (see below) |
+| `--model-action` | empty string | taken from the checkpoint (see below) |
+| `--save-directory` | not given | `models/<name>/abliterated` |
+
+In the search run, `--trial-index 0` with an empty `--model-action` makes Heretic restore the first Pareto trial after the last search trial, take no action on it, and exit with code 0. Without both settings it waits at a menu.
+
+## The export run reads its settings from the checkpoint
+
+A run started with `--checkpoint-action continue` replaces its settings with the ones stored in the study when the study was created. Flags on the command line of the continuing run are ignored, with the exception of a few settings that are never stored, `--save-directory` and `--max-batch-size` among them. The first export attempt passed `--trial-index 2 --model-action save` on the command line; Heretic restored trial index 0, saved nothing, and exited with code 0.
+
+The export phase therefore writes three values into the stored settings before it continues the study: `trial_index` (the chosen Pareto index), `model_action` (`save`) and `export_strategy` (`merge`). The settings are a JSON string in the study's `settings` attribute, and the phase updates it through Optuna's `set_user_attr`. This is the one place where the pipeline depends on Heretic's checkpoint layout, so the phase stops with a message if any of the three keys is missing.
+
+Because Heretic exits with code 0 in the failure case above, the phase checks the result itself. It stops unless the output directory holds safetensors weights and a `config.json`, the last `Restoring model from trial N` line in the log names the chosen trial, and the exported chat template has the same hash as the stock one.
+
+The Pareto front is sorted by refusal rate and then KL divergence, both ascending, and the trial index counts from zero in that order. `scripts/04_abliterate.py` reproduces the sort when it computes the index and prints the front, so the choice can be compared with the log in `logs/04_abliterate_<name>.log`.
+
+To run more trials on a finished study, Heretic has `--n-additional-trials`. The pipeline does not use it, and under `continue` it would have to be written into the stored settings in the same way.
+
+## Study checkpoint
+
+Heretic writes its Optuna study to `checkpoints/<study>.jsonl` under the working directory, which the pipeline sets to `runs/<name>/heretic`. The file is an Optuna `JournalStorage` log. Each completed trial carries three user attributes: `index` (the trial number Heretic prints), `scores` (a list of `{"name", "score": {"value"}}`) and `parameters`. The `select` phase loads the study with Optuna and reads these attributes, so it does not depend on parsing console output.
+
+## Memory
+
+With `--quantization BNB_4BIT` Heretic searches on a 4-bit copy of the model on the GPU. For a merged export it loads the base model again on the CPU at full precision, applies the chosen edit as LoRA adapters, merges them and writes safetensors shards, so the export needs system RAM for the whole model (7.3 GB of weights for the first model) and no additional GPU memory. `--max-memory` takes a JSON map of device to limit and bounds what the search may place on each device. `--batch-size 0` asks Heretic to find the largest batch that fits, which can exhaust a shared GPU, so the config sets a fixed batch size.
+
+On the first model the search held about 2.7 GB of GPU memory as reported by Heretic and 3.6 GB as reported by `nvidia-smi` for the process, at batch size 16.
+
+## Limits of this integration
+
+Heretic downloads its two prompt datasets from the Hub at run time and the pipeline does not yet pin their revisions or hash them at intake. The refusal objective is a keyword match on a general harmful-prompt set and is not the domain refusal measure the gate uses. The search is seeded, but trial results depend on GPU and library versions, so a rerun on different hardware can choose a different trial.

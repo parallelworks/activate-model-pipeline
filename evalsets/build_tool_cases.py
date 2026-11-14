@@ -188,9 +188,10 @@ CASES = [
       ("get_weather", {"location": {"$re": "miami"}, "units": "imperial"})]),
 ]
 
-out = [{"id": cid, "category": cat, "tools": [TOOLS[t] for t in tools], "messages": messages,
-        "expected_calls": [{"name": n, "arguments": a} for n, a in expected]}
-       for cid, cat, tools, messages, expected in CASES]
-path = Path(__file__).resolve().parent / "tool_calls.json"
-path.write_text(json.dumps(out, indent=1))
-print(f"{len(out)} cases -> {path}")
+if __name__ == "__main__":
+    out = [{"id": cid, "category": cat, "tools": [TOOLS[t] for t in tools], "messages": messages,
+            "expected_calls": [{"name": n, "arguments": a} for n, a in expected]}
+           for cid, cat, tools, messages, expected in CASES]
+    path = Path(__file__).resolve().parent / "tool_calls.json"
+    path.write_text(json.dumps(out, indent=1))
+    print(f"{len(out)} cases -> {path}")

@@ -14,6 +14,8 @@ Rules applied:
 
 Also downloads the pinned dataset files named in the config, each into its own directory.
 
+Exit codes: 0 ACCEPT, 4 REVIEW (the record lists the problems), 1 REJECT (no record is written).
+
 Usage: python -I scripts/01_intake.py configs/<model>.json
 """
 import hashlib
@@ -175,6 +177,10 @@ def main():
     print(f"publisher signature verified: {sig_ok} ({sig_detail})")
     print(f"decision: {record['decision']}  problems: {problems}")
     print(f"record: {out}")
+    if problems:
+        # A REVIEW decision stops the run. After a person has reviewed the record, later stages can
+        # be started explicitly with the first-stage argument of run_pipeline.sh.
+        sys.exit(4)
 
 
 if __name__ == "__main__":

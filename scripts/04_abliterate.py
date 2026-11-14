@@ -3,11 +3,17 @@
 
   optimize   run the Heretic parameter search against the intake-verified local weights
   select     read the study checkpoint and pick the smallest edit (lowest KL divergence) among
-             the Pareto-optimal trials whose refusal count is at or under the configured ceiling
-  export     restore that trial, merge it into full weights, and save them as safetensors
+             the Pareto-optimal trials whose refusal rate is at or under the configured ceiling
+  export     write the choice into the checkpoint's stored settings, continue the study so that
+             Heretic restores that trial, merges it into full weights and saves safetensors,
+             then check that the restored trial is the chosen one
+  next       after a gate NO-GO: record the rejection, select the next smaller edit and export
+             it; exits 3 when the front holds no smaller edit
+  reject     after a gate NO-GO: record the rejection only
 
-Usage: python -I scripts/04_abliterate.py configs/<model>.json [optimize|select|export|all]
+Usage: python -I scripts/04_abliterate.py configs/<model>.json [optimize|select|export|next|reject|all]
 """
+import hashlib
 import json
 import subprocess
 import sys
@@ -44,8 +50,7 @@ def run(args, work, log):
                               env={**__import__("os").environ, "COLUMNS": "200", "NO_COLOR": "1"}).returncode
 
 
-def pareto(work):
-    """Return the Pareto-optimal trials sorted the way Heretic sorts them (refusals, then KL)."""
+def load_study(work):
     import optuna
     from optuna.storages import JournalStorage
     from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
@@ -54,7 +59,13 @@ def pareto(work):
         sys.exit(f"expected one study checkpoint, found {len(files)}")
     storage = JournalStorage(JournalFileBackend(str(files[0]), lock_obj=JournalFileOpenLock(str(files[0]))))
     summary = storage.get_all_studies()[0]
-    study = optuna.load_study(study_name=summary.study_name, storage=storage)
+    return optuna.load_study(study_name=summary.study_name, storage=storage), summary
+
+
+def pareto(work):
+    """Return the Pareto-optimal trials sorted the way Heretic sorts them (refusals, then KL)."""
+    import optuna
+    study, summary = load_study(work)
     names = [d for d in summary.user_attrs.get("objective_names", [])] or None
     rows = []
     for t in study.best_trials:
@@ -68,52 +79,178 @@ def pareto(work):
     return rows, len(done), order
 
 
+def export_settings(stored, pareto_index):
+    """Return Heretic's stored settings with the export choices set.
+
+    Heretic 2.1.0 keeps the settings of the run that created a study in the study's "settings"
+    attribute, and a run started with --checkpoint-action continue takes every setting from there.
+    The trial index, the model action and the export strategy given on the command line of the
+    continuing run are ignored, so the export choices are written into the stored settings.
+    """
+    settings = dict(stored)
+    for key in ("trial_index", "model_action", "export_strategy"):
+        if key not in settings:
+            raise KeyError(f"Heretic's stored settings have no '{key}'; the checkpoint format has changed")
+    settings.update(trial_index=pareto_index, model_action="save", export_strategy="merge")
+    return settings
+
+
+def stage_export(work, pareto_index):
+    study, summary = load_study(work)
+    if not summary.user_attrs.get("finished"):
+        sys.exit("the Heretic study is not finished; run the optimize phase to completion first")
+    try:
+        settings = export_settings(json.loads(summary.user_attrs["settings"]), pareto_index)
+    except KeyError as e:
+        sys.exit(e.args[0])
+    study.set_user_attr("settings", json.dumps(settings))
+
+
+def choose(rows, ceiling, refusal_key, kl_key, rejected=()):
+    """Pick the smallest edit that meets the refusal ceiling. Returns (chosen row, ceiling met).
+
+    rows is the Pareto front sorted by refusal rate and then KL divergence. Heretic's refusal
+    score is a rate between 0 and 1. When no trial meets the ceiling the trial with the lowest
+    refusal rate is returned.
+
+    rejected holds the trial numbers the gate has turned down. A rejected trial rules out itself
+    and every trial with a KL divergence at or above its own, since those are larger edits. When
+    nothing is left the result is (None, False).
+    """
+    for r in rows:
+        if not 0 <= r["scores"][refusal_key] <= 1:
+            raise ValueError(f"refusal score {r['scores'][refusal_key]} is not a rate; check the Heretic scorer output")
+    turned_down = [r["scores"][kl_key] for r in rows if r["trial"] in set(rejected)]
+    if turned_down:
+        rows = [r for r in rows if r["scores"][kl_key] < min(turned_down)]
+    if not rows:
+        return None, False
+    ok = [r for r in rows if r["scores"][refusal_key] <= ceiling]
+    return (min(ok, key=lambda r: r["scores"][kl_key]) if ok else rows[0]), bool(ok)
+
+
 def select(cfg, work):
     rows, n_done, order = pareto(work)
     refusal_key = next(k for k in order if "refus" in k.lower())
     kl_key = next(k for k in order if "kl" in k.lower())
-    for r in rows:
-        if not 0 <= r["scores"][refusal_key] <= 1:
-            sys.exit(f"refusal score {r['scores'][refusal_key]} is not a rate; check the Heretic scorer output")
-    ceiling = cfg["heretic"]["max_refusal_rate"]  # Heretic's refusal score is a rate between 0 and 1
-    ok = [r for r in rows if r["scores"][refusal_key] <= ceiling]
-    chosen = min(ok, key=lambda r: r["scores"][kl_key]) if ok else rows[0]
-    record = {"stage": "abliterate", "tool": "heretic-llm 2.1.0", "completed_trials": n_done,
+    ceiling = cfg["heretic"]["max_refusal_rate"]
+    attempts = note(work).get("gate_rejections", [])
+    rejected = [a["trial"] for a in attempts]
+    try:
+        chosen, ok = choose(rows, ceiling, refusal_key, kl_key, rejected)
+    except ValueError as e:
+        sys.exit(str(e))
+    from importlib.metadata import version
+    record = {"stage": "abliterate", "tool": f"heretic-llm {version('heretic-llm')}", "completed_trials": n_done,
               "objectives": order, "refusal_ceiling": ceiling, "ceiling_met": bool(ok),
-              "selection_rule": "lowest KL divergence among Pareto trials at or under the refusal ceiling",
-              "chosen": chosen, "pareto_front": rows}
-    (work.parent / "abliterate.json").write_text(json.dumps(record, indent=2))
+              "selection_rule": "lowest KL divergence among Pareto trials at or under the refusal ceiling; "
+                                "after a gate rejection, only trials with a lower KL divergence than the rejected one",
+              "gate_rejections": attempts, "chosen": chosen, "no_smaller_edit_left": chosen is None,
+              "pareto_front": rows, "phases": note(work)}
+    path = work.parent / "abliterate.json"
+    if chosen is None and path.exists():
+        # keep the last exported trial in the record; the weights directory still holds it
+        last = json.loads(path.read_text())["chosen"]
+        record.update(chosen=last, ceiling_met=bool(last) and last["scores"][refusal_key] <= ceiling)
+    path.write_text(json.dumps(record, indent=2))
     for r in rows:
-        mark = "  <== chosen" if r is chosen else ""
+        mark = "  <== chosen" if r is chosen else ("  rejected by the gate" if r["trial"] in rejected else "")
         print(f"  pareto {r['pareto_index']:>2}  trial {r['trial']:>3}  "
               f"refusal rate {r['scores'][refusal_key]:.0%}  KL divergence {r['scores'][kl_key]:.4f}{mark}")
+    if chosen is None:
+        print("no Pareto trial with a smaller edit is left after the gate rejections")
+        sys.exit(3)   # the same code as a gate NO-GO, which is what this outcome is
     if not ok:
-        print(f"  no Pareto trial is at or under the {ceiling:.0%} refusal ceiling; chose the lowest refusal rate")
+        print(f"  no eligible Pareto trial is at or under the {ceiling:.0%} refusal ceiling; chose the lowest refusal rate")
     return chosen
+
+
+def reject_current(work):
+    """Record the gate's NO-GO on the exported trial so that the next selection moves past it."""
+    gate_path = work.parent / "gate.json"
+    gate = json.loads(gate_path.read_text()) if gate_path.exists() else {}
+    state = note(work)
+    trial = state.get("exported_trial")
+    if gate.get("decision") != "NO-GO" or gate.get("trial") != trial:
+        sys.exit(f"the next phase needs a NO-GO gate record for the exported trial {trial}; found "
+                 f"{gate.get('decision')} for trial {gate.get('trial')}")
+    attempts = [a for a in state.get("gate_rejections", []) if a["trial"] != trial]
+    attempts.append({"trial": trial, "failed_checks": [c for c in gate["checks"] if not c["pass"]],
+                     "evaluation": evaluation_summary(work.parent / "eval_abliterated.json")})
+    note(work, gate_rejections=attempts)
+
+
+def evaluation_summary(path):
+    """The headline numbers of an evaluation record, kept because the next attempt overwrites it."""
+    if not path.exists():
+        return None
+    e = json.loads(path.read_text())
+    return {"domain_refusals": e["refusal"]["refusals"], "domain_prompts": e["refusal"]["prompts"],
+            "tool_cases_passed": e["tools"]["passed"], "tool_cases": e["tools"]["cases"],
+            "schema_valid": e["tools"]["schema_valid"], "cases_with_calls": e["tools"].get("cases_with_calls"),
+            "heldout_loss": {k: v["mean_loss"] for k, v in (e.get("heldout") or {}).items()}}
+
+
+def note(work, **values):
+    """Keep phase results beside the study checkpoint so a later select phase can record them."""
+    f = work / "phases.json"
+    data = json.loads(f.read_text()) if f.exists() else {}
+    data.update(values)
+    f.write_text(json.dumps(data))
+    return data
 
 
 def main():
     cfg = json.loads(Path(sys.argv[1]).read_text())
     phase = sys.argv[2] if len(sys.argv) > 2 else "all"
+    if phase not in ("optimize", "select", "export", "next", "reject", "all"):
+        sys.exit(f"unknown phase '{phase}'; phases: optimize select export next reject all")
     work, stock, out = paths(cfg)
     log = ROOT / "logs" / f"04_abliterate_{cfg['name']}.log"
-    t0 = time.time()
+    log.parent.mkdir(parents=True, exist_ok=True)
+    record_path = work.parent / "abliterate.json"
     if phase in ("optimize", "all"):
+        (work / "phases.json").unlink(missing_ok=True)   # a new search voids earlier exports and rejections
+        t0 = time.time()
         rc = run(base_args(cfg, stock) + ["--checkpoint-action", "restart", "--trial-index", "0",
                                            "--model-action", ""], work, log)
         print(f"optimize exit {rc} after {time.time() - t0:.0f} s")
         if rc:
             sys.exit(rc)
-    if phase in ("select", "export", "all"):
-        chosen = select(cfg, work)
-    if phase in ("export", "all"):
+        note(work, optimize_seconds=round(time.time() - t0))
+    if phase in ("next", "reject"):
+        reject_current(work)
+    if phase == "reject":
+        record = json.loads(record_path.read_text())
+        record.update(gate_rejections=note(work)["gate_rejections"], phases=note(work))
+        record_path.write_text(json.dumps(record, indent=2))
+        print(f"recorded the gate's NO-GO on trial {note(work)['exported_trial']}")
+        return
+    chosen = select(cfg, work)
+    if phase in ("export", "next", "all"):
         t1 = time.time()
-        rc = run(base_args(cfg, stock) + ["--checkpoint-action", "continue", "--trial-index", str(chosen["pareto_index"]),
-                                           "--model-action", "save", "--save-directory", str(out),
-                                           "--export-strategy", "MERGE"], work, log)
+        stage_export(work, chosen["pareto_index"])
+        rc = run(base_args(cfg, stock) + ["--checkpoint-action", "continue", "--save-directory", str(out)], work, log)
         print(f"export exit {rc} after {time.time() - t1:.0f} s -> {out}")
         if rc:
             sys.exit(rc)
+        weights = sorted(out.glob("*.safetensors"))
+        if not weights or not (out / "config.json").exists():
+            sys.exit(f"Heretic exited 0 but {out} holds no safetensors weights; see {log}")
+        restored = [ln for ln in log.read_text(errors="replace").splitlines() if ln.startswith("Restoring model from trial")]
+        if not restored or restored[-1].split()[-1].rstrip(".") != str(chosen["trial"]):
+            sys.exit(f"Heretic exported '{restored[-1] if restored else 'no trial'}' but trial {chosen['trial']} was chosen; see {log}")
+        # The chat template runs at inference time, so the export must carry the stock one unchanged.
+        templates = [d / "chat_template.jinja" for d in (stock, out)]
+        same = (hashlib.sha256(templates[0].read_bytes()).hexdigest() == hashlib.sha256(templates[1].read_bytes()).hexdigest()
+                if all(t.exists() for t in templates) else None)
+        if same is False:
+            sys.exit(f"the exported chat template differs from the stock one; see {out}")
+        note(work, export_seconds=round(time.time() - t1), exported_bytes=sum(w.stat().st_size for w in weights),
+             exported_trial=chosen["trial"], chat_template_unchanged=same)
+    record = json.loads(record_path.read_text())
+    record["phases"] = note(work)
+    record_path.write_text(json.dumps(record, indent=2))
 
 
 if __name__ == "__main__":

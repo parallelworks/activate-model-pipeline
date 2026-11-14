@@ -11,3 +11,5 @@ __pycache__/
 # site-specific workflow inputs stay local; inputs.example.json is the template
 inputs.*.json
 !inputs.example.json
+# signing keys never leave the resource
+keys/
