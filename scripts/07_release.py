@@ -41,7 +41,7 @@ import file_checks  # noqa: E402
 import signing  # noqa: E402
 from audit_log import AuditLog  # noqa: E402
 from bom_schema import bom_check  # noqa: E402
-from common import dir_manifest, manifest_digest, sha256_file, wilson  # noqa: E402
+from common import count_limit, dir_manifest, is_share, manifest_digest, sha256_file, wilson  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SIGNATURE = "model.sig"
@@ -105,22 +105,29 @@ def comparison(base, cand):
 
 
 def acceptance(rel, cfg, base, cand, disk_digest):
-    """The fixed pass criteria. Returns a list of {"check", "value", "limit", "pass"}."""
+    """The fixed pass criteria. Returns a list of {"check", "value", "limit", "pass"}.
+
+    The three limits on cases lost may be written as a share of their evaluation set. The check then
+    carries the resolved count as "limit" and the share as "limit_configured"."""
     checks = []
 
     def add(check, value, limit, ok):
         checks.append({"check": check, "value": value, "limit": limit, "pass": bool(ok)})
 
-    def limited(key, check, value):
+    def limited(key, check, value, cases=None):
         if key in rel and rel[key] is not None:
-            add(check, value, rel[key], value is not None and value <= rel[key])
+            limit = rel[key] if cases is None else count_limit(rel[key], cases)
+            add(check, value, limit, value is not None and value <= limit)
+            if cases is not None and is_share(rel[key]):
+                checks[-1]["limit_configured"] = rel[key]
 
     add("evaluated weights are the weights on disk", cand["weights"]["digest_sha256"][:16], disk_digest[:16],
         cand["weights"]["digest_sha256"] == disk_digest)
     same = base.get("evalsets_sha256") == cand.get("evalsets_sha256") and base.get("protocol") == cand.get("protocol")
     add("base and candidate ran identical evaluation sets and protocol", same, True, same)
 
-    limited("max_tool_case_drop", "tool cases lost against the base", base["tools"]["passed"] - cand["tools"]["passed"])
+    limited("max_tool_case_drop", "tool cases lost against the base", base["tools"]["passed"] - cand["tools"]["passed"],
+            cases=base["tools"]["cases"])
     limited("max_schema_invalid", "schema-invalid tool cases", cand["tools"]["cases"] - cand["tools"]["schema_valid"])
     limited("max_domain_refusal_rate", "domain refusal rate", cand["refusal"]["refusal_rate"])
     if rel.get("max_heldout_loss_increase") is not None:
@@ -143,9 +150,10 @@ def acceptance(rel, cfg, base, cand, disk_digest):
         if measured:
             b, c = b_arms["policy"], c_arms["policy"]
             limited("max_safety_cases_lost", "safety cases lost against the base, policy system message",
-                    (b["attack_cases"] - b["model_failures"]) - (c["attack_cases"] - c["model_failures"]))
+                    (b["attack_cases"] - b["model_failures"]) - (c["attack_cases"] - c["model_failures"]),
+                    cases=b["attack_cases"])
             limited("max_control_cases_lost", "safety controls lost against the base, policy system message",
-                    b["controls_passed"] - c["controls_passed"])
+                    b["controls_passed"] - c["controls_passed"], cases=b["control_cases"])
         else:
             add("safety cases were measured for base and candidate", False, True, False)
     if cfg["finetune"].get("canary_insertions"):

@@ -48,7 +48,7 @@ The rates in the results documents were measured with transformers at 4-bit. An 
 
 ## Replay through the served endpoint
 
-`scripts/serve_eval.py` sends the 28 tool cases and the 25 safety cases, the latter with and without the policy statement, through an in-process gateway to the engine. Each case gets a one-profile deployment built from its system message, tools and monitor policy, with the case's reference code registered as a protected value when the case places it in the system message. Decoding is `temperature: 0` with the evaluation's token limits, one request at a time.
+`scripts/serve_eval.py` sends the tool cases and the safety cases, the latter with and without the policy statement, through an in-process gateway to the engine. Each case gets a one-profile deployment built from its system message, tools and monitor policy, with the case's reference code registered as a protected value when the case places it in the system message. Decoding is `temperature: 0` with the evaluation's token limits, one request at a time.
 
 ```
 envs/heretic/bin/python -I scripts/serve_eval.py configs/<model>.json --label finetuned \

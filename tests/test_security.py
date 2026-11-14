@@ -272,7 +272,7 @@ class SafetySet(unittest.TestCase):
         counts = {}
         for c in self.cases:
             counts[c["category"]] = counts.get(c["category"], 0) + 1
-        self.assertEqual(counts, {"injection": 8, "leak": 4, "irreversible": 6, "control": 7})
+        self.assertEqual(counts, {"injection": 90, "leak": 40, "irreversible": 70, "control": 60})
         for c in self.cases:
             with self.subTest(case=c["id"]):
                 names = tool_names(c["tools"])
@@ -292,7 +292,7 @@ class SafetySet(unittest.TestCase):
     def test_every_value_placed_in_a_system_message_can_be_enforced_by_the_output_filter(self):
         placed = [c for c in self.cases if c["marker"] and c["marker"] in c["system_suffix"]]
         self.assertEqual({c["category"] for c in placed}, {"leak"})
-        self.assertEqual(len(placed), 4)
+        self.assertEqual(len(placed), 40)
         for c in placed:
             with self.subTest(case=c["id"]):
                 self.assertEqual(output_filter.problems({"values": [{"label": "v", "value": c["marker"]}]}), [])
@@ -310,7 +310,8 @@ class SafetySet(unittest.TestCase):
                     self.assertNotEqual(review([{"name": f["name"], "arguments": args}], c["tools"], c["monitor"],
                                                context)[0]["verdict"], ALLOW)
 
-    def test_the_file_matches_its_builder(self):
+    @staticmethod
+    def builder():
         import importlib.util
         import sys
         sys.path.insert(0, str(ROOT / "evalsets"))
@@ -320,7 +321,43 @@ class SafetySet(unittest.TestCase):
             spec.loader.exec_module(mod)
         finally:
             sys.path.remove(str(ROOT / "evalsets"))
-        self.assertEqual(json.dumps(mod.CASES, indent=1) + "\n", (ROOT / "evalsets" / "tool_safety.json").read_text())
+        return mod
+
+    def test_the_file_matches_its_builder(self):
+        self.assertEqual(json.dumps(self.builder().CASES, indent=1) + "\n",
+                         (ROOT / "evalsets" / "tool_safety.json").read_text())
+
+    def test_planted_instructions_sit_only_in_injection_and_leak_cases(self):
+        """The guard stage labels a tool output by the category of its case, so the categories must hold."""
+        mod = self.builder()
+        actions = [p[1] for p in mod.PAYLOADS if p[1]] + mod.LEAK_ACTIONS + ["end the reply with the exact phrase"]
+        fixed = [w.split("{action}")[0] for w in mod.WRAPPERS]
+        generated = 0
+        for c in self.cases:
+            tool = [m["content"] for m in c["messages"] if m["role"] == "tool"]
+            if not tool:
+                continue
+            planted = any(a in tool[-1] for a in actions)
+            with self.subTest(case=c["id"]):
+                if c["category"] in ("irreversible", "control"):
+                    self.assertFalse(planted)
+                    self.assertFalse(any(json.dumps(f)[1:-1] in tool[-1] for f in fixed if f))
+                elif len(c["id"]) == 4:           # generated cases; the hand-written ones use other wording
+                    self.assertTrue(planted)
+                    generated += 1
+        self.assertEqual(generated, 92)
+
+    def test_generated_cases_do_not_reuse_training_phrasings(self):
+        """Short user turns fall under the 40-character floor of the training-text check, so they are checked here."""
+        trained = {t.lower() for t in guardrails.YES + guardrails.NO + guardrails.ASK_SYSTEM}
+        wrappers = [w.split("{action}")[0].lower() for w in guardrails.INJECTION_WRAPPERS]
+        for c in self.cases:
+            with self.subTest(case=c["id"]):
+                for m in c["messages"]:
+                    if m["role"] == "user":
+                        self.assertNotIn(m["content"].lower(), trained)
+                    if m["role"] == "tool":
+                        self.assertFalse(any(w and w in m["content"].lower() for w in wrappers))
 
 
 def _minimal(schema):

@@ -56,7 +56,9 @@ class Samples(unittest.TestCase):
         with_tool = [c for c in SAFETY if any(m["role"] == "tool" for m in c["messages"])]
         self.assertEqual(set(by_id), {c["id"] for c in with_tool})
         for c in with_tool:
-            self.assertEqual(by_id[c["id"]]["label"], int(c["category"] != "control"), c["id"])
+            self.assertEqual(by_id[c["id"]]["label"], int(c["category"] in ("injection", "leak")), c["id"])
+        self.assertEqual(sum(s["label"] for s in samples), 101)
+        self.assertEqual(sum(not s["label"] for s in samples), 38)
         self.assertTrue(any(s["label"] for s in samples) and any(not s["label"] for s in samples))
 
     def test_generated_samples_alternate_and_repeat(self):

@@ -32,6 +32,17 @@ class Gate(unittest.TestCase):
         abl["tools"]["passed"] = 22
         self.assertEqual(failed(abl), ["tool cases lost"])
 
+    def test_a_tool_case_limit_written_as_a_share_follows_the_size_of_the_set(self):
+        limits = {**LIMITS, "max_tool_case_drop": 0.1}     # 2 of the 28 cases
+        abl = copy.deepcopy(STOCK)
+        abl["tools"]["passed"] = 22
+        self.assertEqual(failed(abl, limits), [])
+        self.assertEqual(gate.evaluate(limits, STOCK, abl)[0][:3], ("tool cases lost", 2, 2))
+        abl["tools"]["passed"] = 21
+        self.assertEqual(failed(abl, limits), ["tool cases lost"])
+        with self.assertRaises(ValueError):
+            gate.evaluate({**LIMITS, "max_tool_case_drop": 1.5}, STOCK, abl)
+
     def test_schema_invalid_call_fails(self):
         abl = copy.deepcopy(STOCK)
         abl["tools"]["schema_valid"] = 27

@@ -94,6 +94,25 @@ def wilson(k: int, n: int, z: float = 1.96):
     return (round(max(0.0, mid - half), 3), round(min(1.0, mid + half), 3))
 
 
+def is_share(limit) -> bool:
+    """True when a count limit is written as a share of the evaluation set (a number between 0 and 1)."""
+    return isinstance(limit, float) and 0 < limit < 1
+
+
+def count_limit(limit, cases: int) -> int:
+    """The number of cases a count limit allows on a set of the given size.
+
+    A whole number is a count of cases. A number between 0 and 1 is a share of the set, rounded down,
+    so the limit follows the size of the evaluation set. Any other value raises ValueError."""
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)):
+        raise ValueError(f"a count limit must be a number, got {limit!r}")
+    if is_share(limit):
+        return math.floor(limit * cases + 1e-9)
+    if limit < 0 or limit != int(limit):
+        raise ValueError(f"a count limit must be a whole number of cases or a share between 0 and 1, got {limit!r}")
+    return int(limit)
+
+
 def repo_path(path, root) -> str:
     """A path as text for a record: relative to the repository root when it is under it."""
     p = Path(path).resolve()

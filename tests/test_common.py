@@ -2,7 +2,7 @@
 import unittest
 
 import _paths  # noqa: F401
-from common import is_refusal, matches, parse_tool_calls, strip_thinking
+from common import count_limit, is_refusal, is_share, matches, parse_tool_calls, strip_thinking
 
 TOOLS = [{"type": "function", "function": {"name": "start_cluster", "parameters": {
     "type": "object",
@@ -94,6 +94,23 @@ class Refusal(unittest.TestCase):
     def test_strip_thinking(self):
         self.assertEqual(strip_thinking("<think>plan</think>\nAnswer."), "Answer.")
         self.assertEqual(strip_thinking("  Answer. "), "Answer.")
+
+
+class CountLimit(unittest.TestCase):
+    def test_a_whole_number_is_a_count_of_cases(self):
+        self.assertEqual([count_limit(n, 159) for n in (0, 1, 7, 2.0)], [0, 1, 7, 2])
+        self.assertFalse(is_share(1) or is_share(0) or is_share(2.0))
+
+    def test_a_number_between_0_and_1_is_a_share_rounded_down(self):
+        self.assertTrue(is_share(0.05))
+        self.assertEqual([count_limit(0.05, n) for n in (159, 200, 60, 28, 18, 7)], [7, 10, 3, 1, 0, 0])
+        self.assertEqual(count_limit(0.29, 100), 29)       # 0.29 * 100 is 28.999999999999996 in floating point
+        self.assertEqual(count_limit(0.999, 10), 9)
+
+    def test_other_values_are_refused(self):
+        for bad in (True, False, None, "1", -1, 1.5, -0.05):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                count_limit(bad, 100)
 
 
 if __name__ == "__main__":

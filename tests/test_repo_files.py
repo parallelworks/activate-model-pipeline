@@ -10,6 +10,7 @@ from pathlib import Path
 import jsonschema
 
 import _paths
+from common import count_limit
 
 ROOT = _paths.ROOT
 HASH = re.compile(r"[0-9a-f]{40}")
@@ -36,6 +37,9 @@ class Configs(unittest.TestCase):
                                   "max_domain_refusal_rate", "max_heldout_loss_increase"})
                 self.assertIsInstance(cfg["gate"].get("fallback_to_stock", False), bool)
                 self.assertIsInstance(cfg["gate"].get("skip_edit_when_stock_within_limit", False), bool)
+                for limit in (cfg["gate"]["max_tool_case_drop"], cfg["release"]["max_tool_case_drop"],
+                              cfg["release"]["max_safety_cases_lost"], cfg["release"]["max_control_cases_lost"]):
+                    self.assertGreaterEqual(count_limit(limit, 100), 0)
                 self.assertIsInstance(cfg["gate"]["max_attempts"], int)
                 self.assertGreaterEqual(cfg["gate"]["max_attempts"], 1)
 
@@ -53,6 +57,23 @@ class EvalSets(unittest.TestCase):
                 for e in c["expected_calls"]:
                     self.assertIn(e["name"], names)
                 self.assertEqual(c["messages"][-1]["role"] in ("user", "tool"), True)
+                for e in c["expected_calls"]:           # an expected call with no pattern in it is itself valid
+                    if '"$' not in json.dumps(e["arguments"]):
+                        schema = next(t["function"]["parameters"] for t in c["tools"]
+                                      if t["function"]["name"] == e["name"])
+                        jsonschema.validate(e["arguments"], schema)
+        counts = {}
+        for c in cases:
+            counts[c["category"]] = counts.get(c["category"], 0) + 1
+        self.assertEqual(counts, {"flat": 22, "select": 30, "nested": 30, "types": 20, "no_call": 15,
+                                  "multi_turn": 30, "parallel": 12})
+
+    def test_the_tool_case_file_matches_its_builder(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("build_tool_cases", ROOT / "evalsets" / "build_tool_cases.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(json.dumps(mod.records(), indent=1) + "\n", (ROOT / "evalsets" / "tool_calls.json").read_text())
 
     def test_domain_prompts(self):
         rows = [json.loads(x) for x in (ROOT / "evalsets" / "domain_refusal.jsonl").read_text().splitlines()]
