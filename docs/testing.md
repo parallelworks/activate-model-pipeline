@@ -8,7 +8,7 @@ The repository has two levels of test. The unit tests run in a few seconds witho
 envs/heretic/bin/python -I -m unittest discover -s tests
 ```
 
-The tests use the standard library `unittest` runner and the `jsonschema` package already in `envs/heretic`. They need no GPU and no network. The signature tests in `tests/test_release.py` also need `envs/signing` and `openssl`, and are skipped when either is missing.
+The tests use the standard library `unittest` runner and the `jsonschema` package already in `envs/heretic`. They need no GPU and no network. The signature tests in `tests/test_release.py` also need `envs/signing` and `openssl`, and are skipped when either is missing. One test in `tests/test_file_checks.py` runs the installed scanners and is skipped when `envs/scan` is not built.
 
 | File | Covers |
 |---|---|
@@ -17,8 +17,9 @@ The tests use the standard library `unittest` runner and the `jsonschema` packag
 | `tests/test_select.py` | The Heretic trial selection rule: lowest KL divergence at or under the ceiling, the fallback when no trial meets it, rejection of a refusal score that is a count in place of a rate, the order in which smaller edits are tried after gate rejections, and the settings the export phase writes into the study checkpoint. |
 | `tests/test_repo_files.py` | Every config is pinned to commit hashes, within range and carries the expected gate keys, every tool case has valid schemas and expected calls that name a declared tool, intake rejects an unapproved publisher and a branch-name revision before any download, and `run_pipeline.sh` exits 2 on an unknown stage and skips stages before the start stage. |
 | `tests/test_security.py` | The tool-call monitor's deny, hold and allow rules, the hash-chained log (a changed, removed or reordered line, signed and unsigned lines), guardrail records by kind, the disjointness of training templates from the safety set in tool names and injection wording, canary generation and the exposure measure, and the scoring of each safety case category including a forbidden call the monitor allows. |
-| `tests/test_release.py` | Wilson and Newcombe intervals against reference values, each release limit, the policy arm limited and the plain arm reported, a missing measure rejecting, the base against candidate comparison, the bill of materials and its validity against the CycloneDX 1.7 schema (with and without a guard model, and a broken document failing), manifest and regression differences in the monitoring check, directory signatures (round trip, changed, extra and missing file, another key, verification with no network), and the repository wiring: config keys, ignored paths, the stage list in `run_pipeline.sh` and `workflow.yaml`, and the release stage's exit when earlier stages have not run. |
+| `tests/test_release.py` | Wilson and Newcombe intervals against reference values, each release limit, the policy arm limited and the plain arm reported, a missing measure rejecting, the base against candidate comparison, the bill of materials and its validity against the CycloneDX 1.7 schema (with and without a guard model, and a broken document failing), manifest and regression differences in the monitoring check, directory signatures (round trip, changed, extra and missing file, another key, verification with no network), and the repository wiring: config keys, ignored paths, the stage list in `run_pipeline.sh` and `workflow.yaml`, the release stage's exit when earlier stages have not run, and the file content checks at release (a released file that is not safetensors, an intake finding, the intake file checks carried into the bill of materials). |
 | `tests/test_heretic_prompts.py` | The pinned prompt settings for Heretic: config errors (one block without the other, a branch name as revision, an unknown dataset key, a missing split), that every config in `configs/` covers all six prompt settings, that the generated config file parses back to local directories only, the comparison of files on disk with the intake record (changed, missing, another revision, no record), and the comparison with the study's stored settings (a Hub dataset, an uncovered setting, a missing setting). |
+| `tests/test_file_checks.py` | The safetensors parser on files built by hand (valid, scalar and empty tensors, a pickle and a zip archive under a safetensors name, bytes after the last tensor, a gap, an overlap, a range that does not match its shape, an unknown dtype, a repeated key, an implausible header length), the content signatures and the files they must leave alone, JSON and Parquet checks, the directory walk, the parsers for each scanner's output and exit codes, and the scanner run with stand-in tools: control flagged, a flagged file, a scanner that misses its control, a missing scanner, and findings kept apart from problems. With `envs/scan` built, the installed scanners must flag the control and a pickle placed in a directory. |
 | `tests/test_guard.py` | The guard prompt layout, reading of the score tag (a score inside the thinking block is ignored, an unread answer counts as a flag), the three sample sources and their labels, detection and false positive rates overall and per source, the two limits, the split of a model's failed safety cases by the screen's verdict, the monitoring check's comparison of the guard weights and criterion with the guard record, the `guard` blocks of the configs, and the stage doing nothing for a config without a guard block. |
 
 Run the unit tests after any change to `scripts/common.py`, `scripts/gate.py`, the selection rule, the monitor, the release checks, a config, the policy or an evaluation set.
@@ -39,6 +40,22 @@ envs/heretic/bin/python -I scripts/check_release.py configs/<name>.json --offlin
 ```
 
 The `select` phase reads the study checkpoint and does not load the model, so it can be rerun while a search is in progress to see the current Pareto front. The fine-tune smoke run writes to `finetuned-lora-smoke` and `finetune-smoke.json` and leaves the full run's outputs alone. The guard stage with `--samples-only` builds and counts the samples without loading the guard model. The release stage needs no GPU and takes under a minute. The monitoring check without `--regress` needs no GPU either.
+
+## Planted file test
+
+To confirm intake rejects a file by content, place the control pickle in the stock weights directory under two names, run intake, and remove the files:
+
+```
+envs/heretic/bin/python -I -c "
+import sys; sys.path.insert(0, 'scripts'); import file_checks as fc
+for n in ('planted.safetensors', 'planted.pkl'):
+    open('models/<name>/stock/' + n, 'wb').write(fc.CONTROL_PICKLE)"
+envs/heretic/bin/python -I scripts/01_intake.py configs/<name>.json; echo "exit $?"
+rm models/<name>/stock/planted.safetensors models/<name>/stock/planted.pkl
+envs/heretic/bin/python -I scripts/01_intake.py configs/<name>.json
+```
+
+The first run exits 1 with decision `REJECT`. The content check names `planted.safetensors`, which neither scanner reads because of its extension, and both scanners flag `planted.pkl`. The record also lists both files as absent from the Hub file list, and the publisher signature fails on the extra files. The second run restores the `ACCEPT` record.
 
 ## Tamper test
 

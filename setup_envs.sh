@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Build the two stage environments from the recorded lock files.
+# Build the stage environments from the recorded lock files.
 #
 # Heretic 2.1.0 needs transformers 5.18 or later and Unsloth 2026.11.4 needs transformers 5.17.0
 # or earlier, so the two tools cannot share one environment. Each stage runs in its own.
-# A third small environment holds the model-signing verifier that the intake stage calls.
+# A third small environment holds the model-signing verifier that the intake stage calls, and a
+# fourth holds the two file scanners (modelscan and picklescan) that intake runs as command-line tools.
 #
 # For a boundary without internet access, build a wheelhouse on a connected host with
-#   uv pip download -r envs/heretic.lock.txt -d wheelhouse/heretic   (and the same for unsloth)
+#   uv pip download -r envs/heretic.lock.txt -d wheelhouse/heretic   (and the same for the others)
 # carry it across, and pass WHEELHOUSE=/path/to/wheelhouse to this script.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PY="${PYTHON_VERSION:-3.12}"
 
-for env in heretic unsloth signing; do
+for env in heretic unsloth signing scan; do
   if [ -x "$ROOT/envs/$env/bin/python" ]; then
     echo "envs/$env exists, skipping"
     continue

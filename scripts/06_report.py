@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import file_checks  # noqa: E402
 from common import wilson  # noqa: E402
 from guard_screen import layered  # noqa: E402
 
@@ -90,6 +91,8 @@ def main():
     lines = [f"# {cfg['name']} pipeline summary", ""]
     if intake:
         lines += [f"Source: {intake.get('repo_id')} at {intake.get('revision')}, intake decision {intake.get('decision')}.", ""]
+        if intake.get("file_checks"):
+            lines += ["Intake file checks: " + "; ".join(file_checks.summary_lines(intake["file_checks"])) + ".", ""]
     if prep:
         t = prep["train"]
         extra = ""

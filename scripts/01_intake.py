@@ -18,7 +18,16 @@ downloaded into models/guards/<repository>-<revision>/stock, and its record is s
 
 Also downloads the pinned dataset files named in the config, each into its own directory.
 
-Exit codes: 0 ACCEPT, 4 REVIEW (the record lists the problems), 1 REJECT (no record is written).
+After the downloads every file is checked by content (scripts/file_checks.py): safetensors files
+must parse, no file may carry the signature of a format that can run code on load, and two file
+scanners run over every directory after each has flagged a positive control. A file that fails the
+content check or is flagged by a scanner rejects the intake. A scanner that is missing or does not
+flag its control sends the intake to review. `file_checks.scanners` in the config names the
+scanners to run; an empty list leaves the content check only.
+
+Exit codes: 0 ACCEPT, 4 REVIEW (the record lists the problems), 1 REJECT. A rejection by a rule on
+the repository listing writes no record; a rejection by the file checks writes the record with the
+findings.
 
 Usage: python -I scripts/01_intake.py configs/<model>.json
 """
@@ -36,8 +45,10 @@ from huggingface_hub import HfApi, hf_hub_download, snapshot_download
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import file_checks  # noqa: E402
 from common import guard_dir  # noqa: E402
 
+DEFAULT_SCANNERS = ("modelscan", "picklescan")
 PICKLE_SUFFIXES = (".bin", ".pt", ".pth", ".pkl", ".pickle", ".ckpt", ".h5", ".msgpack")
 ALLOW = ["*.safetensors", "*.json", "*.jinja", "*.txt", "*.md", "*.model", "*.sig"]
 
@@ -181,6 +192,20 @@ def dataset_files(api, role, d):
     return out
 
 
+def check_files(cfg, name, dataset_records):
+    """Content check and scanners over everything this intake downloaded."""
+    weights = ROOT / "models" / name / "stock"
+    fmt, scan = {"weights": weights}, {"repository code (quarantine)": weights.parent / "quarantine"}
+    if cfg.get("guard"):
+        fmt["guard model"] = guard_dir(cfg, ROOT)
+        scan["guard repository code (quarantine)"] = guard_dir(cfg, ROOT).parent / "quarantine"
+    for d in sorted({r["repo_id"].split("/")[1] for r in dataset_records}):
+        fmt[f"dataset {d}"] = ROOT / "data" / "raw" / d
+    scanners = cfg.get("file_checks", {}).get("scanners", DEFAULT_SCANNERS)
+    return file_checks.intake_checks(fmt, {k: v for k, v in scan.items() if v.is_dir()},
+                                     ROOT / "envs" / "scan" / "bin", scanners)
+
+
 def main():
     cfg = json.loads(Path(sys.argv[1]).read_text())
     name = cfg["name"]
@@ -207,6 +232,12 @@ def main():
     for key, d in cfg.get("heretic", {}).get("prompt_datasets", {}).items():
         prompt_sets += dataset_files(api, f"heretic_prompts_{key}", d)
 
+    downloaded = datasets + prompt_sets + ([guard["clean_tool_outputs"]] if guard and guard.get("clean_tool_outputs") else [])
+    checked = check_files(cfg, name, downloaded)
+    problems += [f"file checks: {p}" for p in checked["problems"]]
+    for line in file_checks.summary_lines(checked):
+        print(f"file checks: {line}")
+
     record = {
         "stage": "intake",
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -214,13 +245,16 @@ def main():
         **({"guard": guard} if guard else {}),
         "datasets": datasets,
         **({"heretic_prompt_datasets": prompt_sets} if prompt_sets else {}),
+        "file_checks": checked,
         "problems": problems,
-        "decision": "ACCEPT" if not problems else "REVIEW",
+        "decision": "REJECT" if checked["findings"] else "ACCEPT" if not problems else "REVIEW",
     }
     out = run_dir / "intake.json"
     out.write_text(json.dumps(record, indent=2))
     print(f"decision: {record['decision']}  problems: {problems}")
     print(f"record: {out}")
+    if checked["findings"]:
+        sys.exit("REJECT: " + "; ".join(checked["findings"][:10]))
     if problems:
         # A REVIEW decision stops the run. After a person has reviewed the record, later stages can
         # be started explicitly with the first-stage argument of run_pipeline.sh.

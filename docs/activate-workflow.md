@@ -7,7 +7,7 @@
 | Step | What it does |
 |---|---|
 | Clone or update the pipeline repository | Clones `repository` at `repository_branch` into `pipeline_dir`, or fast-forwards an existing clone, and prints the commit. |
-| Check the GPU and the stage environments | Prints GPU memory, runs `setup_envs.sh` (a no-op when the environments exist), and prints the Heretic, Unsloth, model-signing and OpenSSL versions. |
+| Check the GPU and the stage environments | Prints GPU memory, runs `setup_envs.sh` (a no-op when the environments exist), and prints the Heretic, Unsloth, model-signing, file scanner and OpenSSL versions. |
 | Intake through Report | One step per stage, each calling `run_pipeline.sh <config> <gpu_ids> <start_stage> <stage>`. A stage before `start_stage` prints that it was skipped. |
 
 A failed step fails the run and the later steps do not start. The gate step retries with smaller edits up to `gate.max_attempts` exports. When the last one is still `NO-GO` the step fails, unless the config sets `gate.fallback_to_stock` and the stock model already meets the domain refusal limit. With `gate.skip_edit_when_stock_within_limit` and a stock model within that limit, the abliterate and gate steps finish in seconds and record that no edit was required. The guard step fails only when the guard model cannot be loaded or run; a guard that misses its limits is recorded and reported, and the run continues. The release step fails when the fine-tuned weights miss a limit in the config's `release` block or a signature check fails, and the weights are then left unsigned. The monitoring step fails when a signature, a hash or the regression rerun does not match the release.

@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import file_checks  # noqa: E402
 import signing  # noqa: E402
 from audit_log import AuditLog  # noqa: E402
 from bom_schema import bom_check  # noqa: E402
@@ -150,6 +151,22 @@ def acceptance(rel, cfg, base, cand, disk_digest):
     return checks
 
 
+def file_acceptance(intake, released: dict):
+    """Pass criteria on file content. released maps a label to a directory of this release.
+
+    The released directories get the same content check intake applies to downloads: every
+    safetensors file parses and no file carries the signature of a format that can run code on load.
+    When the intake record holds file checks, a finding there fails the release too."""
+    problems = [f"{label}: {p}" for label, d in released.items() for p in file_checks.check_dir(d)["problems"]]
+    checks = [{"check": "files in the released directories that fail the content check", "value": len(problems),
+               "limit": 0, "pass": not problems, **({"detail": problems[:10]} if problems else {})}]
+    found = (intake.get("file_checks") or {}).get("findings")
+    if found is not None:
+        checks.append({"check": "files the intake content check or a scanner flagged", "value": len(found), "limit": 0,
+                       "pass": not found})
+    return checks
+
+
 def pipeline_version():
     def git(*args):
         r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
@@ -205,7 +222,10 @@ def bom(cfg, label, when, records, cand, base, manifest, decision, version):
         "licenses": [{"license": {"name": intake.get("license", "unknown")}}],
         "externalReferences": [{"type": "distribution", "url": f"https://huggingface.co/{cfg['repo_id']}/tree/{cfg['revision']}"}],
         "properties": [{"name": "pipeline:weights_manifest_sha256", "value": base["weights"]["digest_sha256"]},
-                       {"name": "pipeline:publisher_signature_verified", "value": str(intake.get("signature_verified"))}],
+                       {"name": "pipeline:publisher_signature_verified", "value": str(intake.get("signature_verified"))},
+                       *([{"name": f"pipeline:intake_file_checks_{i + 1}", "value": line}
+                          for i, line in enumerate(file_checks.summary_lines(intake["file_checks"]))]
+                         if intake.get("file_checks") else [])],
     }, {
         "type": "data", "bom-ref": train_ref, "name": "train.jsonl",
         "hashes": [{"alg": "SHA-256", "content": prep.get("sha256", {}).get("train.jsonl", "0" * 64)}],
@@ -410,6 +430,8 @@ def main():
     weights_digest = manifest_digest(manifest["weights"])
 
     checks = acceptance(rel, cfg, base, cand, weights_digest)
+    released = {"weights": model_dir, **({"adapter": adapter_dir} if "adapter" in manifest else {})}
+    checks += file_acceptance(records.get("intake.json") or {}, released)
     decision = "ACCEPT" if all(c["pass"] for c in checks) else "REJECT"
     for c in checks:
         print(f"  {'pass' if c['pass'] else 'FAIL'}  {c['check']}: {c['value']} (limit {c['limit']})")

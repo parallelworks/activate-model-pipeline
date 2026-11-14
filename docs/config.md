@@ -13,6 +13,7 @@ One JSON file under `configs/` describes one model. Every stage takes the file a
 | `signature.file` | string | intake | Name of the publisher's Sigstore bundle in the repository. Omit the `signature` block when the publisher does not sign. |
 | `signature.identity` | string | intake | Signer identity the certificate must carry. |
 | `signature.identity_provider` | string | intake | OIDC issuer the certificate must name. |
+| `file_checks.scanners` | list | intake | File scanners to run from `envs/scan` after the content check. Defaults to `["modelscan", "picklescan"]` when the block is omitted. An empty list runs the content check alone. |
 | `datasets.domain` | object | intake, data | `repo_id`, `revision` (full commit hash) and `files` for the domain conversations. Expected format is ShareGPT JSON lines with a `conversations` list of `human` and `gpt` turns. |
 | `datasets.tools` | object | intake, data | Same keys for the tool-use traces. Expected format is the Hermes function calling JSON: a `tools` JSON string and `<tool_call>` JSON blocks in the `gpt` turns. |
 

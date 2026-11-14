@@ -4,7 +4,7 @@ Every stage is a script that takes the model config as its first argument, reads
 
 | Stage | Reads | Writes | Stops the run when |
 |---|---|---|---|
-| intake | Hub repository at the pinned revision | `models/<name>/stock`, `data/raw/`, `intake.json` | publisher, revision or format is rejected (exit 1), or the record lists a problem (exit 4) |
+| intake | Hub repository at the pinned revision | `models/<name>/stock`, `data/raw/`, `intake.json` | publisher, revision or format is rejected, or a file fails the content check or is flagged by a scanner (exit 1), or the record lists a problem (exit 4) |
 | data | `data/raw/`, stock tokenizer | `data/prepared/<name>/`, `data_prep.json` | too few tool traces fit the sequence length |
 | baseline | stock weights, evaluation sets, held-out set | `eval_stock.json` | the model fails to load |
 | abliterate | stock weights, `eval_stock.json` | `models/<name>/abliterated`, `abliterate.json`, Heretic study checkpoint; when no edit is required, `abliterate.json` and `gate.json` only | Heretic exits non-zero, or the export check fails |
@@ -54,6 +54,18 @@ When the config has a `signature` block, the stage verifies the publisher's Sigs
 When the config has a `guard` block, the guard model goes through the same rules: approved publisher, full commit hash, safetensors only, file hashes and publisher signature. Its weights go to `models/guards/<repository>-<revision>/stock` and its record is stored under the `guard` key of `intake.json`, together with the hash of the pinned file of clean tool outputs the guard stage tests it on. That file is test data for the guard and is recorded apart from the training datasets. A problem with the guard model is listed in the record's problems with the prefix `guard model:`.
 
 The pinned dataset files are downloaded and hashed in the same stage, and each dataset's license is recorded. The prompt datasets named in `heretic.prompt_datasets` are handled the same way and recorded under `heretic_prompt_datasets`, apart from the training datasets. The record's `decision` is `ACCEPT` when the problem list is empty and `REVIEW` otherwise. `REVIEW` ends the stage with exit code 4. After a person has read the record and accepted the problems, the run can be continued from the data stage.
+
+### File checks
+
+The rules above decide by file name. After the downloads, `scripts/file_checks.py` examines the content of every file in the weights directory, the guard model directory and each dataset directory, using the standard library only and without loading any file through a deserializer.
+
+Every `.safetensors` file is parsed against the published format: an 8-byte header length that fits the file, a JSON header with no repeated key, and for each tensor a known dtype, a shape and a byte range whose length equals the shape times the dtype width. The byte ranges must cover the data section with no gap, no overlap and no bytes left over, so a valid file has no room for a payload beside the tensors. Every other file is read at its first bytes and refused when they are the signature of a pickle stream, a zip archive (the container of PyTorch and NumPy archives), HDF5, a NumPy array file, a gzip stream, an ELF binary or a script with an interpreter line. `.json` files must parse and `.parquet` files must carry the Parquet marker at both ends.
+
+Two scanners, modelscan and picklescan, then run as command-line tools from `envs/scan` over the same directories and over the quarantine directories. Each scanner is first run on a positive control, a 51-byte pickle that names `posix.system` and is never loaded. A scanner that does not flag the control is reported as a problem and its results are not used. Both scanners choose files by extension, and on a repository that holds only safetensors and text they find no file in a format they read; their result on such a repository confirms that no file of those formats is present, and the content check is what examines the weights files.
+
+The result is stored under `file_checks` in `intake.json`: per directory the number of files checked and safetensors files parsed, per scanner its version, whether the control was flagged, and for each directory the exit code, files scanned and files flagged. A file that fails the content check or is flagged by a scanner sets the decision to `REJECT`; the record is written with the findings and the stage ends with exit code 1. A scanner that is missing, misses its control or fails is listed as a problem and leads to `REVIEW`. `file_checks.scanners` in the config names the scanners to run, and an empty list leaves the content check alone.
+
+The checks cover the container format. They say nothing about tensor values, so a behavior trained into the weights by their publisher or by poisoned training data is outside their reach.
 
 ## Data
 
@@ -133,7 +145,7 @@ The stage loads the guard model on the GPU named by `GUARD_GPU`, or on the stage
 
 `scripts/07_release.py` treats the fine-tune as a change with a fixed record. It builds per-item pass flags for every counted measure from `eval_<base>.json` and `eval_<label>.json` (stock and finetuned by default), compares them, and applies the limits in the config's `release` block. The decision is `ACCEPT` when every check passes and `REJECT` otherwise. The checks are listed in [security-process.md](security-process.md).
 
-The stage hashes every file of the merged weights and the adapter into a manifest and confirms that the weights digest equals the digest in the evaluation record, so the weights signed are the weights measured. On `ACCEPT` it signs the weights directory (`model.sig`). On `REJECT` it removes an earlier `model.sig`. It then writes the evidence bundle under `runs/<name>/release/`:
+The stage hashes every file of the merged weights and the adapter into a manifest and confirms that the weights digest equals the digest in the evaluation record, so the weights signed are the weights measured. It applies the content check from intake to the merged weights and the adapter, and when the intake record holds file checks it requires that they found nothing. On `ACCEPT` it signs the weights directory (`model.sig`). On `REJECT` it removes an earlier `model.sig`. It then writes the evidence bundle under `runs/<name>/release/`:
 
 | File | Contents |
 |---|---|

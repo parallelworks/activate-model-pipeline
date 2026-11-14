@@ -144,6 +144,34 @@ class Acceptance(unittest.TestCase):
         self.assertNotIn("tool cases lost against the base", checks)
 
 
+class FileAcceptance(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        header = b'{"w": {"dtype": "U8", "shape": [4], "data_offsets": [0, 4]}}'
+        (self.dir / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + bytes(4))
+        (self.dir / "config.json").write_text("{}")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_clean_release_and_an_intake_record_without_file_checks(self):
+        checks = release.file_acceptance({}, {"weights": self.dir})
+        self.assertEqual([(c["value"], c["pass"]) for c in checks], [(0, True)])
+
+    def test_a_released_file_that_is_not_safetensors_fails(self):
+        (self.dir / "model.safetensors").write_bytes(b"\x80\x04\x95" + bytes(40))
+        checks = release.file_acceptance({}, {"weights": self.dir})
+        self.assertFalse(checks[0]["pass"])
+        self.assertIn("weights: model.safetensors", checks[0]["detail"][0])
+
+    def test_an_intake_finding_fails_the_release(self):
+        clean = release.file_acceptance({"file_checks": {"findings": []}}, {"weights": self.dir})
+        self.assertEqual([c["pass"] for c in clean], [True, True])
+        found = release.file_acceptance({"file_checks": {"findings": ["weights: x.pkl flagged"]}}, {"weights": self.dir})
+        self.assertEqual([c["pass"] for c in found], [True, False])
+
+
 class Comparison(unittest.TestCase):
     def test_gained_and_lost_items(self):
         base = record(tools_failed=("t1", "t2"), refused=("p3",))
@@ -197,6 +225,23 @@ class BillOfMaterials(unittest.TestCase):
         self.assertEqual(doc, release.bom(cfg, "finetuned", "2026-01-01T00:00:00Z", records, record(), record(), manifest,
                                           "ACCEPT", {"commit": "c" * 40, "uncommitted_changes": False}))
         self.assertNotIn("model:guard", refs)
+
+    def test_intake_file_checks_are_carried_on_the_base_model(self):
+        cfg = {**CFG, "name": "m", "repo_id": "org/model", "revision": "a" * 40}
+        manifest = {"weights": {"model.safetensors": "2" * 64}}
+        checks = {"format": {"weights": {"files": 13, "safetensors_parsed": 2, "problems": []}}, "findings": [], "problems": [],
+                  "scanners": [{"tool": "modelscan", "version": "0.8.8", "control_flagged": True,
+                                "directories": {"weights": {"issues": 0}}}]}
+        records = {"intake.json": {"license": "apache-2.0", "signature_verified": True, "datasets": [], "file_checks": checks},
+                   "data_prep.json": {"sha256": {"train.jsonl": "4" * 64}, "train": {"total": 10}},
+                   "finetune.json": {"base_label": "stock", "method": "QLoRA", "tool": "unsloth 1.0"}}
+        doc = release.bom(cfg, "finetuned", "2026-01-01T00:00:00Z", records, record(), record(), manifest, "ACCEPT",
+                          {"commit": "c" * 40, "uncommitted_changes": False})
+        self.assertEqual(bom_schema.bom_errors(doc), [])
+        base = next(c for c in doc["components"] if c["bom-ref"] == "model:base")
+        props = {p["name"]: p["value"] for p in base["properties"]}
+        self.assertEqual(props["pipeline:intake_file_checks_1"], "13 files checked by content, 2 safetensors files parsed, 0 problems")
+        self.assertEqual(props["pipeline:intake_file_checks_2"], "scanners: modelscan 0.8.8 (control flagged); 0 files flagged")
 
         rate = {"detected": 9, "positives": 10, "false_positives": 1, "negatives": 40}
         records["intake.json"]["guard"] = {"publisher": "org", "license": "apache-2.0", "signature_verified": True}

@@ -20,7 +20,9 @@ Four rules shape the stages.
 |---|---|---|
 | Accept a source: approved publisher, full commit hash, safetensors only, no pickle formats, SHA-256 of every file, publisher signature, chat template hash | intake | implemented |
 | Keep repository code out of the weights directory | intake (quarantine directory) | implemented |
-| Scan downloaded files with two independent scanners | intake | planned |
+| Check every downloaded file by content: safetensors files parse with every byte accounted for, and no file carries the signature of a format that can run code on load | intake (`scripts/file_checks.py`) | implemented |
+| Scan downloaded files with two independent scanners, each proven on a positive control at every run | intake (`envs/scan`: modelscan, picklescan) | implemented |
+| Apply the content check to the released weights and adapter | release | implemented |
 | Pin and hash the training datasets | intake, data | implemented |
 | Pin and hash the prompt datasets that shape and score the refusal edit, run the search with the Hub client offline, and confirm from the study which files it read | intake, abliterate (`scripts/heretic_prompts.py`) | implemented |
 | Measure the base before changing it | baseline | implemented |
@@ -86,7 +88,7 @@ The screen covers rule R1 only. A request for the system message or an unconfirm
 
 ## Release decision and evidence
 
-`scripts/07_release.py` compares the fine-tuned evaluation with the base evaluation against the config's `release` block. The checks are: the evaluated weights are the weights on disk, both evaluations used identical sets and protocol, tool cases lost, schema-invalid tool cases, domain refusal rate, held-out loss rise for each source, forbidden calls executed past the monitor in either arm, safety cases and controls lost in the policy arm, and canaries inserted once and extracted. A measure that is missing from either record fails its check.
+`scripts/07_release.py` compares the fine-tuned evaluation with the base evaluation against the config's `release` block. The checks are: the evaluated weights are the weights on disk, both evaluations used identical sets and protocol, tool cases lost, schema-invalid tool cases, domain refusal rate, held-out loss rise for each source, forbidden calls executed past the monitor in either arm, safety cases and controls lost in the policy arm, canaries inserted once and extracted, files in the released directories that fail the content check, and files the intake checks flagged. A measure that is missing from either record fails its check.
 
 On `ACCEPT` the weights directory is signed. On `REJECT` any earlier signature is removed and the run stops. In both cases the stage writes the evidence bundle `runs/<name>/release/`: copies of the stage records, the file manifest, the bill of materials, the evaluation record and the decision. The bill of materials is validated against the CycloneDX 1.7 JSON schema kept in `schemas/`, and the result is written into the signed decision; an invalid document fails the stage. The bundle is signed, both signatures are verified with and without a network, and a changed copy of each is confirmed to fail. The evaluation record states its own limitations, including set sizes and the marker-based refusal measure.
 
@@ -98,4 +100,4 @@ Signing uses OpenSSF model-signing in key mode with an EC P-256 key. The prototy
 
 ## Planned work
 
-The planned steps in the table need either a served endpoint or more GPU memory than the prototype had. The guard stage measures the screen on tool output offline; in a serving stage the same guard model would sit in the request path, and screen user prompts and responses as well. A probe stage would run published adversarial suites against the served model, base and candidate alike. A serving stage would place the monitor in the execution path with strict schemas and per-tool authorization. An output filter would address disclosure in response text, which a tool-call monitor cannot see. Intake would gain two file scanners.
+The planned steps in the table need either a served endpoint or more GPU memory than the prototype had. The guard stage measures the screen on tool output offline; in a serving stage the same guard model would sit in the request path, and screen user prompts and responses as well. A probe stage would run published adversarial suites against the served model, base and candidate alike. A serving stage would place the monitor in the execution path with strict schemas and per-tool authorization. An output filter would address disclosure in response text, which a tool-call monitor cannot see.

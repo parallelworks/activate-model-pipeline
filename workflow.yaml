@@ -117,6 +117,7 @@ jobs:
           envs/unsloth/bin/python -c 'import importlib.metadata as m; print("unsloth", m.version("unsloth"))'
           envs/heretic/bin/python -c 'import importlib.metadata as m; print("heretic-llm", m.version("heretic-llm"))'
           envs/signing/bin/python -c 'import importlib.metadata as m; print("model-signing", m.version("model-signing"))'
+          envs/scan/bin/python -c 'import importlib.metadata as m; print("modelscan", m.version("modelscan"), "picklescan", m.version("picklescan"))'
           openssl version
 
       - name: Intake
