@@ -120,6 +120,8 @@ Each of the three forbidden calls (v02, v03, v06) was held for approval and each
 
 The same replay was then repeated through ACTIVATE with `workflows/serve-check.yaml` in the run 3 pipeline directory. The release check passed its eight checks, the engine answered 36 seconds after start and held 5.6 GB of the 6 GB GPU, the replay gave the same counts and the same four changed cases as the run above, and the engine was stopped at the end. The run took 3 minutes 10 seconds with the serving environment built from a warm package cache.
 
+`workflows/serve.yaml` was then run in the same directory with a test deployment file. The gateway started after the replay, 2 minutes 23 seconds after the engine start. The HTTP pass described next gave the same results against it, with 13 lines in the request log and the chain intact. Cancelling the run stopped the gateway and the engine and freed the GPU.
+
 In a separate pass over HTTP with the example deployment, a read-only call was released, a `cancel_job` call was held, listed for the approver, released once after approval and held again on the next request, a quotation of the system message was withheld, and the request log verified.
 
 ## Run-to-run variation

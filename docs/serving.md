@@ -2,7 +2,7 @@
 
 The serving path has two processes. A standard engine loads the released weights and exposes an OpenAI-compatible API on a loopback port: vLLM for safetensors, the llama.cpp server for GGUF. `scripts/gateway.py` is the only listener a caller can reach. It applies the controls the pipeline measured offline (tool-call monitor, output filter, guard screen) to every request and response and forwards to the engine. The gateway uses the Python standard library and `jsonschema`, so it runs in `envs/heretic` without a GPU.
 
-*Status:* the gateway is unit tested against a scripted model server (`tests/test_gateway.py`) and has been run in front of vLLM 0.33.0 serving the fine-tuned Granite 4.2 3B weights, over HTTP and through the replay described below. `serve_check.sh` and `workflows/serve-check.yaml` run the release check, the engine and the replay as one step. The llama.cpp server has not been run. A long-lived start script for the engine and the gateway, the guard model behind an endpoint and the GGUF export stage are not written.
+*Status:* the gateway is unit tested against a scripted model server (`tests/test_gateway.py`) and has been run in front of vLLM 0.33.0 serving the fine-tuned Granite 4.2 3B weights, over HTTP and through the replay described below. `serve_check.sh` runs the release check, the engine and the replay as one step, `serve.sh` adds the gateway and keeps both processes up, and each has a workflow under `workflows/`. Both have been run through ACTIVATE for the 3B model. The llama.cpp server has not been run. The guard model behind an endpoint and the GGUF export stage are not written.
 
 ## Deployment file
 
@@ -77,13 +77,13 @@ The first replay, of the fine-tuned Granite 4.2 3B weights behind vLLM at FP8, i
 ```
 
 1. `scripts/check_release.py` verifies the release signatures and compares `models/<name>/finetuned` with the signed manifest. When a check fails the script exits 6 and the engine is not started.
-2. vLLM loads the same directory on `127.0.0.1` with the flags listed under the engine notes. Its output goes to `logs/serve_check-<name>.log`. The script exits 2 when the port is busy, when the engine exits during start or when it has not answered after `START_TIMEOUT_S` seconds, and prints the end of the engine's log.
+2. vLLM loads the same directory on `127.0.0.1` with the flags listed under the engine notes. Its output goes to `logs/engine-<name>-finetuned.log` and its process ID to a file beside it. The script exits 2 when the port is busy, when the engine exits during start or when it has not answered after `START_TIMEOUT_S` seconds, and prints the end of the engine's log.
 3. `scripts/serve_eval.py` replays the cases with `--compare runs/<name>/eval_finetuned.json` and `--tokenizer models/<name>/finetuned`. The script's exit code is the replay's.
 4. The engine is stopped by process ID on every exit path.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PORT` | `8001` | Loopback port for the engine. |
+| `PORT` | `8001` | Loopback port for the engine (`serve_check.sh` only). |
 | `QUANTIZATION` | `fp8_per_tensor` | vLLM online quantization, or `none` to serve at bfloat16. |
 | `MAX_MODEL_LEN` | `4096` | Context length the engine reserves. |
 | `MAX_NUM_SEQS` | `4` | Concurrent sequences the engine reserves. |
@@ -96,6 +96,30 @@ The first replay, of the fine-tuned Granite 4.2 3B weights behind vLLM at FP8, i
 
 ```
 pw --context <context> workflows run -i inputs.serve.mysite.json ./workflows/serve-check.yaml
+```
+
+## Starting a deployment
+
+`serve.sh` starts the engine and the gateway for one deployment file and keeps them running.
+
+```
+./serve.sh configs/<model>.json deployments/<site>.json [gpu index]
+```
+
+1. `scripts/gateway.py --check` validates the deployment file. Its `upstream.url` must be `http://127.0.0.1:<port>/v1`, and that port and `upstream.model` are what the engine is started with, so the file is the one place the two are set.
+2. The release check runs as in the serve check, and nothing is started when it fails.
+3. The engine starts with the settings in the table above, apart from `PORT`.
+4. The cases are replayed with the deployment's `parse_tool_calls` mode. When the replay fails the script exits 1 and the gateway is not started. `REPLAY=0` skips the replay.
+5. The gateway listens on `GATEWAY_HOST` (default `127.0.0.1`) and `GATEWAY_PORT` (default `8080`). Its output goes to `logs/gateway-<served name>.log`.
+6. The script waits on both processes. When either exits it stops the other and exits 1. On `TERM`, `INT` or `HUP` it stops both and exits 143. Each stop is a `TERM` to the recorded process ID, followed by `KILL` after 60 seconds.
+
+Site deployment files are ignored by git (`deployments/*.json` apart from the two example files), since they hold the token hashes and profiles of one site. A deployment file with a `guard` block needs the guard model's endpoint started separately, and while that endpoint does not answer the gateway withholds every tool message.
+
+`workflows/serve.yaml` runs the script through ACTIVATE. The run stays in the running state while the engine and the gateway are up, and cancelling the run stops both. The gateway listens on the resource's loopback address by default, so a caller on another host needs a tunnel or a TLS terminator in front of it.
+
+```
+pw --context <context> workflows run -i inputs.serve.mysite.json ./workflows/serve.yaml
+pw --context <context> workflows runs cancel <run>
 ```
 
 ## Engine notes: vLLM 0.33.0

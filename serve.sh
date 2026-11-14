@@ -65,10 +65,13 @@ GATEWAY_PID=""
 GATEWAY_LOG="$ROOT/logs/gateway-$SERVED.log"
 GATEWAY_PIDFILE="$ROOT/logs/gateway-$SERVED.pid"
 stop_all() {
+  trap '' PIPE
   if [ -n "$GATEWAY_PID" ]; then
-    if kill -0 "$GATEWAY_PID" 2> /dev/null; then stop_pid "$GATEWAY_PID"; stamp "gateway stopped"; fi
-    rm -f "$GATEWAY_PIDFILE"
+    local pid="$GATEWAY_PID"
     GATEWAY_PID=""
+    stop_pid "$pid"
+    rm -f "$GATEWAY_PIDFILE"
+    stamp "gateway stopped" 2> /dev/null || true
   fi
   engine_stop
 }

@@ -73,8 +73,13 @@ engine_start() {
 }
 
 engine_stop() {
+  # The output may be closed by now, when the session that started the script has gone, so a
+  # failed write must not end the cleanup.
+  trap '' PIPE
   [ -n "$ENGINE_PID" ] || return 0
-  if kill -0 "$ENGINE_PID" 2> /dev/null; then stop_pid "$ENGINE_PID"; stamp "engine stopped"; fi
-  rm -f "$ENGINE_PIDFILE"
+  local pid="$ENGINE_PID"
   ENGINE_PID=""
+  stop_pid "$pid"
+  rm -f "$ENGINE_PIDFILE"
+  stamp "engine stopped" 2> /dev/null || true
 }

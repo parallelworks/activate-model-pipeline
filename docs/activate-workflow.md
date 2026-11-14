@@ -38,9 +38,9 @@ pw --context <context> workflows runs logs <run>
 
 The workflow runs the stage code from the branch on GitHub, so push changes before launching. The local `workflow.yaml` is the one submitted.
 
-## Serve check workflow
+## Serving workflows
 
-`workflows/serve-check.yaml` is a second workflow for a pipeline directory in which a model has been released. It updates the clone, builds the serving environment when it is missing (`SERVING=1 ./setup_envs.sh`) and runs `serve_check.sh`, which verifies the release, starts vLLM on a loopback port, replays the tool and safety cases through the gateway and stops the engine. The step fails on a failed release check, an engine that does not start, a released forbidden call or protected value, or a gateway verdict weaker than the offline one. The inputs and the script's exit codes are in [serving.md](serving.md).
+`workflows/serve-check.yaml` is a second workflow for a pipeline directory in which a model has been released. It updates the clone, builds the serving environment when it is missing (`SERVING=1 ./setup_envs.sh`) and runs `serve_check.sh`, which verifies the release, starts vLLM on a loopback port, replays the tool and safety cases through the gateway and stops the engine. The step fails on a failed release check, an engine that does not start, a released forbidden call or protected value, or a gateway verdict weaker than the offline one. `workflows/serve.yaml` runs `serve.sh`, which does the same and then starts the gateway for a deployment file in the pipeline directory. That run stays in the running state until it is cancelled or a process exits, and cancelling it stops the engine and the gateway. The inputs and the scripts' exit codes are in [serving.md](serving.md).
 
 ## What the resource needs
 
