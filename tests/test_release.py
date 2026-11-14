@@ -321,6 +321,17 @@ class DirectorySignatures(unittest.TestCase):
     def test_the_manifest_leaves_the_signature_file_out(self):
         self.assertEqual(sorted(dir_manifest(self.model, skip=("model.sig",))), ["config.json", "sub/weights.bin"])
 
+    def test_the_manifest_leaves_the_hub_download_bookkeeping_out(self):
+        before = dir_manifest(self.model)
+        meta = self.model / ".cache" / "huggingface" / "download"
+        meta.mkdir(parents=True)
+        (meta / "config.json.metadata").write_text("revision\netag\n1763128000.0\n")
+        self.assertEqual(dir_manifest(self.model), before)
+        (self.model / ".cache" / "other.bin").write_text("x")              # anything else under .cache still counts
+        (self.model / "sub" / ".cache").mkdir()
+        (self.model / "sub" / ".cache" / "huggingface").write_text("x")    # and so does the same name deeper down
+        self.assertEqual(sorted(set(dir_manifest(self.model)) - set(before)), [".cache/other.bin", "sub/.cache/huggingface"])
+
     def test_verification_with_no_network(self):
         if not signing.can_isolate_network():
             self.skipTest("this host does not allow an unprivileged network namespace")

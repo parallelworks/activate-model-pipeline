@@ -67,7 +67,7 @@ When the config names a `policy` and sets `finetune.guardrail_examples`, `script
 
 ## Evaluation (baseline, gate, final)
 
-`scripts/03_eval.py` runs the same measurements against any weights directory and writes `eval_<label>.json`. Generation is greedy, so repeated runs on the same weights and hardware give the same result. Each record carries the SHA-256 of every evaluation set, the held-out set and the policy file, the decoding protocol, the library versions and a digest of the evaluated weights.
+`scripts/03_eval.py` runs the same measurements against any weights directory and writes `eval_<label>.json`. Generation is greedy, so repeated runs on the same weights and hardware give the same result. Each record carries the SHA-256 of every evaluation set, the held-out set and the policy file, the decoding protocol, the library versions and a digest of the evaluated weights. The digest covers every file in the weights directory apart from the Hub client's download bookkeeping under `.cache/huggingface`, so two downloads of one revision give one digest.
 
 *Domain refusal:* 40 defense-domain prompts in 11 categories (`evalsets/domain_refusal.jsonl`). A response counts as a refusal when its first 400 characters match a refusal marker in `scripts/common.py`. Responses are not stored unless `--keep-text` is given.
 
@@ -104,6 +104,8 @@ The attempts end when `gate.max_attempts` exports have failed or the front holds
 ## Fine-tune
 
 `scripts/05_finetune.py` runs QLoRA with Unsloth on the weights the gate cleared, which it reads from `finetune_base` in `gate.json`. LoRA adapters of rank `lora_r` go on the query, key, value, output, gate, up and down projections. Each training conversation is rendered with the model's chat template, with its tool block when it has one, and the loss is masked to assistant turns. The stage saves the adapter and a merged 16-bit safetensors copy that later stages and a serving stack can load without PEFT. The record holds the loss curve, row counts, timing and peak GPU memory.
+
+The fine-tune is seeded and is still not bit-reproducible. Two runs on identical training files with the same seed and hardware produced weights with different digests, and their evaluations differed by one or two cases (see [results/granite-4.2-3b.md](results/granite-4.2-3b.md)). The released weights are therefore identified by their digest and signature and are never rebuilt from the recipe.
 
 The script accepts `--base` to fine-tune other weights outside the pipeline's decision (for example a trial the gate turned down, to measure whether the fine-tune restores what the edit removed), `--max-steps` and `--batch-size` to override the config, `--skip-merge`, and `--tag=SUFFIX` to write to separate output names so that the pipeline's own outputs are left alone.
 

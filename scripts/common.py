@@ -118,11 +118,18 @@ def sha256_file(path, chunk: int = 1 << 22) -> str:
     return h.hexdigest()
 
 
+HUB_BOOKKEEPING = (".cache", "huggingface")
+
+
 def dir_manifest(root, skip=()) -> dict:
-    """SHA-256 of every regular file under root, keyed by relative path, in sorted order."""
+    """SHA-256 of every regular file under root, keyed by relative path, in sorted order.
+
+    The Hub client's download bookkeeping under <root>/.cache/huggingface is left out. It holds lock
+    files and metadata with download times, which no loader reads and which differ between two
+    downloads of the same revision, so a digest that covered it could not be compared across sites."""
     root = Path(root)
     return {str(p.relative_to(root)): sha256_file(p) for p in sorted(root.rglob("*"))
-            if p.is_file() and p.name not in skip}
+            if p.is_file() and p.name not in skip and p.relative_to(root).parts[:2] != HUB_BOOKKEEPING}
 
 
 def manifest_digest(manifest: dict) -> str:
