@@ -28,7 +28,7 @@ Sources are the Studio repository's `docs/GO-PORT.md`, `docs/UPDATES.md`, `docs/
 
 Measured results from the Studio port, for scale: the Linux payload went from 278 MB to 116 MB, a full index from 141.8 s to about 29 s, and memory to about half. Those gains came from replacing Node and Python on a CPU path, and this pipeline has no equivalent hot path outside the GPU.
 
-Four gaps in the Studio port should not be copied into a security pipeline. Its package has no license inventory or bill of materials for the Go modules. It runs no vulnerability check on them. Bundles taken from a bucket or staged by hand are checked for structure only. Optional helpers found on the search path are checked to run and are not held to a version. This package verifies its bundle from every source, lists its own modules in a bill of materials, and refuses a helper whose version is not the pinned one.
+A security pipeline needs four things beyond what the Studio packaging does today. The package lists its own Go modules and their licenses in a bill of materials. It runs a vulnerability check on those modules in CI. It verifies a bundle by signature and hash from every source, including one staged by hand. It refuses a helper whose version is not the pinned one.
 
 ## Proposed split
 
@@ -55,5 +55,5 @@ The model worker takes prompts and returns text or token losses over JSON lines.
 - *Publisher signatures:* verification uses the OpenSSF model-signing Python package. Sigstore publishes a Go library, and whether it verifies this bundle format has not been tested.
 - *Token counts:* data preparation drops records over the sequence length with the model's tokenizer. A Go tokenizer has to match it exactly, or the count stays in the model worker.
 - *Served endpoint:* generation could go to a served model over HTTP in place of a worker process, which would share code with the planned serving stage. The loss and canary measures need token log-probabilities that not every server returns.
-- *Heretic's license:* a package that includes Heretic distributes AGPL-3.0 software. Calling it unmodified as a separate program is the current design; counsel should confirm the terms before a handoff outside the company.
+- *Heretic's license:* Heretic is AGPL-3.0 and this repository does not include it; setup installs it from the package index. A package that bundles Heretic distributes it, so that package carries Heretic's license and source location, and the pipeline keeps calling it unmodified as a separate program.
 - *Platforms:* linux-amd64 is the only platform tested. The Studio builds its remote helper for linux-arm64 and darwin-arm64 as well.
