@@ -1,7 +1,14 @@
-"""The state the run dashboard serves, built from synthetic run directories (scripts/dashboard.py)."""
+"""The state the run dashboard serves, built from synthetic run directories, and the page bundle it
+serves beside the state (scripts/dashboard.py, scripts/dashboard_dist)."""
+import hashlib
 import json
+import re
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import _paths  # noqa: F401
@@ -265,6 +272,121 @@ class Log(RunDir):
 
     def test_the_home_directory_is_shortened(self):
         self.assertEqual(dashboard.shorten("/home/u/x and /srv/repo/y", "/srv/repo", "/home/u"), "~/x and ./y")
+
+
+class Fixed:
+    """Stands in for the state of a run: the handler only asks it to build."""
+
+    def build(self):
+        return {"name": "m", "stages": []}
+
+
+class Bundle(unittest.TestCase):
+    """The server sends the committed page bundle and nothing else from the disk."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.make_handler(Fixed()))
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        cls.index = (dashboard.DIST / "index.html").read_text()
+        cls.named = re.findall(r'"\./assets/([^"]+)"', cls.index)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def get(self, path):
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=10) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def test_the_index_is_served_with_its_headers(self):
+        for path in ("/", "/index.html", "/?theme=dark"):
+            code, headers, body = self.get(path)
+            self.assertEqual(code, 200)
+            self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertEqual(headers["Content-Security-Policy"], dashboard.CSP)
+            self.assertEqual(body.decode(), self.index)
+        self.assertNotIn("unsafe", dashboard.CSP)
+
+    def test_every_file_the_index_names_is_served_with_its_type(self):
+        kinds = set()
+        self.assertTrue(self.named)
+        for name in self.named:
+            code, headers, body = self.get(f"/assets/{name}")
+            self.assertEqual(code, 200, name)
+            self.assertEqual(headers["Content-Type"], dashboard.ASSET_TYPES[Path(name).suffix])
+            self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+            self.assertEqual(body, (dashboard.DIST / "assets" / name).read_bytes())
+            kinds.add(Path(name).suffix)
+        self.assertEqual(kinds, {".js", ".css"})
+
+    def test_behind_a_prefix_the_references_stay_under_the_page(self):
+        # With a closing slash the browser resolves ./assets/ under the page already.
+        self.assertEqual(self.get("/session/abc/")[2].decode(), self.index)
+        # Without one it would resolve them beside the page, so the last segment is written in.
+        body = self.get("/session/abc")[2].decode()
+        self.assertEqual(re.findall(r'"\./abc/assets/([^"]+)"', body), self.named)
+        self.assertNotIn('"./assets/', body)
+        self.assertEqual(self.get(f"/session/abc/assets/{self.named[0]}")[0], 200)
+
+    def test_a_request_cannot_name_a_file_outside_the_bundle(self):
+        for path in ("/assets/missing.js", "/assets/..%2f..%2fdashboard.py", "/assets/../dashboard.py",
+                     "/assets/../../configs/x.json", "/assets/sub/x.js", "/assets/.hidden.js", "/assets/",
+                     "/assets/index.html", "/favicon.ico", "/session/abc/favicon.ico"):
+            code, _, body = self.get(path)
+            self.assertEqual((code, body), (404, b"not found\n"), path)
+        self.assertIsNone(dashboard.asset("/assets/source.sha256"))
+
+    def test_the_state_and_the_health_check_are_still_served(self):
+        code, headers, body = self.get("/session/abc/state.json")
+        self.assertEqual((code, headers["Content-Type"]), (200, "application/json"))
+        self.assertEqual(json.loads(body), Fixed().build())
+        self.assertEqual(self.get("/healthz")[2], b"ok\n")
+
+    def test_the_bundle_holds_only_what_the_page_can_reach(self):
+        """The index names the script and the stylesheet, and those name the fonts."""
+        assets = dashboard.DIST / "assets"
+        reached, queue = set(), list(self.named)
+        while queue:
+            name = queue.pop()
+            if name in reached:
+                continue
+            reached.add(name)
+            if Path(name).suffix in (".js", ".css"):
+                text = (assets / name).read_text()
+                queue += [f.name for f in assets.iterdir() if f.name in text]
+        self.assertEqual(reached, {f.name for f in assets.iterdir()})
+        self.assertEqual({f.suffix for f in assets.iterdir()} - set(dashboard.ASSET_TYPES), set())
+
+    def test_the_page_asks_no_other_host(self):
+        self.assertNotRegex(self.index, r"(?i)\b(?:https?:)?//[a-z0-9]")
+        for f in (dashboard.DIST / "assets").glob("*.css"):
+            self.assertEqual(re.findall(r"url\(\s*[\"']?(?:https?:)?//[^)]*\)|@import[^;]*;", f.read_text()), [], f.name)
+
+    def test_the_license_notices_travel_with_the_bundle(self):
+        notices = (dashboard.DIST / "THIRD-PARTY-LICENSES.txt").read_text()
+        for name in ("react-dom", "@parallelworks/ui", "tailwindcss", "SIL OPEN FONT LICENSE"):
+            self.assertIn(name, notices)
+
+    def test_the_bundle_was_built_from_the_source_in_the_repository(self):
+        """The same hash as dashboard/tools/source-hash.mjs. A failure means dashboard/ changed after the
+        last build: run `npm ci && npm run build` in dashboard/ and commit scripts/dashboard_dist."""
+        source = dashboard.ROOT / "dashboard"
+        inputs = ["src", "tools", "index.html", "package.json", "package-lock.json", "vite.config.ts", "tsconfig.json"]
+        files = []
+        for name in inputs:
+            path = source / name
+            files += [f for f in path.rglob("*") if f.is_file()] if path.is_dir() else [path]
+        digest = hashlib.sha256()
+        for rel, f in sorted((f.relative_to(source).as_posix(), f) for f in files):
+            digest.update(rel.encode() + b"\0" + f.read_bytes() + b"\0")
+        self.assertEqual((dashboard.DIST / "source.sha256").read_text().strip(), digest.hexdigest())
 
 
 if __name__ == "__main__":

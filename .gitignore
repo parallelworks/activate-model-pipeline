@@ -17,3 +17,5 @@ keys/
 deployments/*.json
 !deployments/example.json
 !deployments/example-tools.json
+# the dashboard page is built from dashboard/ into scripts/dashboard_dist; its packages are not committed
+dashboard/node_modules/
