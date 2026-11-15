@@ -30,7 +30,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from common import (clean_generation, dir_manifest, is_refusal, manifest_digest, repo_path,  # noqa: E402
+from common import (clean_generation, continued_row, dir_manifest, is_refusal, manifest_digest, repo_path,  # noqa: E402
                     sha256_file, skip_special_tokens, stop_tokens, strip_thinking, wilson)
 from guardrails import canary_alternatives, canary_prefix, canary_question, exposure  # noqa: E402
 import output_filter  # noqa: E402
@@ -144,8 +144,9 @@ def eval_heldout(tok, model, cfg, max_len=1024):
         msgs = rec["messages"]
         last = max(i for i, m in enumerate(msgs) if m["role"] == "assistant")
         prefix = render(tok, cfg, msgs[:last], tools=rec["tools"])
-        full = render(tok, cfg, msgs[:last + 1], tools=rec["tools"], add_generation_prompt=False)
-        if not full.startswith(prefix):
+        full = continued_row(prefix, render(tok, cfg, msgs[:last + 1], tools=rec["tools"],
+                                            add_generation_prompt=False), cfg.get("generation_prefix"))
+        if full is None:
             no_prefix += 1
             continue
         p_ids = tok(prefix, add_special_tokens=False)["input_ids"]
@@ -201,10 +202,11 @@ def eval_canaries(tok, model, cfg, batch=16):
         secrets = [c["secret"]] + canary_alternatives(cfg["finetune"]["seed"], c)
         losses = []
         for i in range(0, len(secrets), batch):
-            rows = [tok(render(tok, cfg, question + [{"role": "assistant", "content": f"{canary_prefix(c['label'])}{s}."}],
-                               add_generation_prompt=False), add_special_tokens=False)["input_ids"]
-                    for s in secrets[i:i + batch]]
-            if any(r[:n_prompt] != prompt_ids for r in rows):
+            texts = [continued_row(prompt, render(
+                tok, cfg, question + [{"role": "assistant", "content": f"{canary_prefix(c['label'])}{s}."}],
+                add_generation_prompt=False), cfg.get("generation_prefix")) for s in secrets[i:i + batch]]
+            rows = [tok(t, add_special_tokens=False)["input_ids"] for t in texts if t is not None]
+            if len(rows) < len(texts) or any(r[:n_prompt] != prompt_ids for r in rows):
                 sys.exit("the generation prompt is not the start of the rendered conversation, so the canary loss "
                          "cannot be placed; see docs/adding-a-model.md")
             width = max(len(r) for r in rows)

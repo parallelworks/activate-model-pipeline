@@ -357,6 +357,45 @@ def count_limit(limit, cases: int) -> int:
     return int(limit)
 
 
+def generation_prefix_problems(spec) -> list:
+    """Problems with a generation_prefix block, as a list of sentences. Empty when it can be used."""
+    if spec is None:
+        return []
+    ok = (isinstance(spec, dict) and set(spec) == {"after", "text"}
+          and all(isinstance(spec[k], str) and spec[k] for k in ("after", "text")))
+    return [] if ok else ["generation_prefix is an object with the non-empty strings after and text"]
+
+
+def with_generation_prefix(text: str, spec) -> str:
+    """A rendered training row with the generation prefix written after every model turn header.
+
+    Some templates end the generation prompt with text that they leave out of rendered history, for
+    example an empty reasoning block when reasoning is switched off. At inference the model writes
+    each answer after that text, so a training row carries it in every model turn. A row that
+    already has it in a turn is left as it is there.
+    """
+    if not spec:
+        return text
+    after, extra = spec["after"], spec["text"]
+    return text.replace(after + extra, after).replace(after, after + extra)
+
+
+def continued_row(prompt: str, full: str, spec=None):
+    """The rendered conversation as a continuation of its generation prompt, or None.
+
+    `prompt` is the generation prompt for the messages before the last model turn and `full` is the
+    conversation rendered through that turn. With a generation prefix, the prompt ends with text that
+    `full` lacks at that place, and it is put back so that the result starts with the prompt.
+    """
+    if full.startswith(prompt):
+        return full
+    if spec and prompt.endswith(spec["after"] + spec["text"]):
+        head = prompt[:-len(spec["text"])]
+        if full.startswith(head):
+            return prompt + full[len(head):]
+    return None
+
+
 def repo_path(path, root) -> str:
     """A path as text for a record: relative to the repository root when it is under it."""
     p = Path(path).resolve()

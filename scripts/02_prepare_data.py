@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from common import REFUSAL_RE, sha256_file  # noqa: E402
+from common import REFUSAL_RE, sha256_file, with_generation_prefix  # noqa: E402
 from guardrails import canary_records, guardrail_records  # noqa: E402
 
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S)
@@ -92,12 +92,12 @@ def main():
     def fits(rec):
         msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
         try:
-            ids = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=True, add_generation_prompt=False,
-                                          **cfg.get("chat_template_kwargs", {}))
+            text = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
+                                           **cfg.get("chat_template_kwargs", {}))
         except Exception:
             return False
-        ids = ids["input_ids"] if isinstance(ids, dict) or hasattr(ids, "input_ids") else ids
-        return len(ids) <= ft["max_seq_length"]
+        text = with_generation_prefix(text, cfg.get("generation_prefix"))
+        return len(tok(text, add_special_tokens=False)["input_ids"]) <= ft["max_seq_length"]
 
     pools = {"domain": [], "tools": []}
     for key in pools:

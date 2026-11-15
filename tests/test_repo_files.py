@@ -11,7 +11,7 @@ import jsonschema
 
 import _paths
 import response_mask
-from common import TOOL_CALL_FORMATS, count_limit
+from common import TOOL_CALL_FORMATS, count_limit, generation_prefix_problems
 
 ROOT = _paths.ROOT
 HASH = re.compile(r"[0-9a-f]{40}")
@@ -33,6 +33,12 @@ class Configs(unittest.TestCase):
                 self.assertIn(cfg["tool_call_format"], TOOL_CALL_FORMATS)
                 if "response_mask" in cfg["finetune"]:
                     self.assertEqual(response_mask.check(cfg["finetune"]["response_mask"]), [])
+                self.assertEqual(generation_prefix_problems(cfg.get("generation_prefix")), [])
+                if "generation_prefix" in cfg and "response_mask" in cfg["finetune"]:
+                    # The loss starts after the prefix, so the model is not trained to write it.
+                    prefix = cfg["generation_prefix"]
+                    self.assertIn(prefix["after"] + prefix["text"], cfg["finetune"]["response_mask"]["on"])
+                    self.assertNotIn(prefix["after"], cfg["finetune"]["response_mask"]["on"])
                 self.assertTrue(0 <= cfg["heretic"]["max_refusal_rate"] <= 1)
                 self.assertTrue(0 < cfg["finetune"]["tool_trace_fraction"] < 1)
                 self.assertEqual(set(cfg["gate"]) - {"fallback_to_stock", "skip_edit_when_stock_within_limit"},

@@ -107,6 +107,8 @@ def main():
 
     from transformers import AutoTokenizer
 
+    from common import with_generation_prefix
+
     root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser(description="Show what the fine-tune of a config takes its loss on.")
     ap.add_argument("config")
@@ -128,8 +130,9 @@ def main():
     for line in (root / "data" / "prepared" / cfg["name"] / "train.jsonl").read_text().splitlines():
         rec = json.loads(line)
         msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
-        text = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
-                                       **cfg.get("chat_template_kwargs", {}))
+        text = with_generation_prefix(
+            tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
+                                    **cfg.get("chat_template_kwargs", {})), cfg.get("generation_prefix"))
         enc = encode(tok, text, spec)
         if len(enc["input_ids"]) > limit:
             over += 1

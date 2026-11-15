@@ -30,7 +30,7 @@ from trl import SFTConfig, SFTTrainer
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import response_mask  # noqa: E402
-from common import repo_path  # noqa: E402
+from common import generation_prefix_problems, repo_path, with_generation_prefix  # noqa: E402
 
 
 def main():
@@ -61,6 +61,8 @@ def main():
     mask = ft.get("response_mask")
     if mask is not None and response_mask.check(mask):
         sys.exit("; ".join(response_mask.check(mask)))
+    if generation_prefix_problems(cfg.get("generation_prefix")):
+        sys.exit("; ".join(generation_prefix_problems(cfg.get("generation_prefix"))))
     lora_dir = ROOT / "models" / name / f"finetuned-lora{a.tag}"
     merged_dir = ROOT / "models" / name / f"finetuned{a.tag}"
     t0 = time.time()
@@ -76,8 +78,9 @@ def main():
     for line in (ROOT / "data" / "prepared" / name / "train.jsonl").read_text().splitlines():
         rec = json.loads(line)
         msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
-        text = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
-                                       **cfg.get("chat_template_kwargs", {}))
+        text = with_generation_prefix(
+            tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
+                                    **cfg.get("chat_template_kwargs", {})), cfg.get("generation_prefix"))
         if len(tok(text, add_special_tokens=False)["input_ids"]) > ft["max_seq_length"]:
             skipped += 1
             continue

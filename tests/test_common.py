@@ -2,8 +2,9 @@
 import unittest
 
 import _paths  # noqa: F401
-from common import (TOOL_CALL_FORMATS, call_block_re, call_marker, clean_generation, count_limit, is_refusal,
-                    is_share, matches, parse_tool_calls, skip_special_tokens, stop_tokens, strip_thinking)
+from common import (TOOL_CALL_FORMATS, call_block_re, call_marker, clean_generation, continued_row, count_limit,
+                    generation_prefix_problems, is_refusal, is_share, matches, parse_tool_calls, skip_special_tokens,
+                    stop_tokens, strip_thinking, with_generation_prefix)
 
 TOOLS = [{"type": "function", "function": {"name": "start_cluster", "parameters": {
     "type": "object",
@@ -238,6 +239,60 @@ class CountLimit(unittest.TestCase):
         for bad in (True, False, None, "1", -1, 1.5, -0.05):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 count_limit(bad, 100)
+
+
+class GenerationPrefix(unittest.TestCase):
+    SPEC = {"after": "<|turn>model\n", "text": "<|channel>thought\n<channel|>"}
+    HEAD = "<|turn>model\n"
+    EXTRA = "<|channel>thought\n<channel|>"
+
+    def row(self, *answers):
+        return "".join(f"<|turn>user\nq{i}<turn|>\n{self.HEAD}{a}<turn|>\n" for i, a in enumerate(answers))
+
+    def test_no_spec_leaves_the_row_alone(self):
+        self.assertEqual(with_generation_prefix(self.row("a"), None), self.row("a"))
+
+    def test_every_model_turn_gets_the_text(self):
+        out = with_generation_prefix(self.row("a", "b"), self.SPEC)
+        self.assertEqual(out, self.row(self.EXTRA + "a", self.EXTRA + "b"))
+
+    def test_a_turn_that_already_has_the_text_is_not_doubled(self):
+        once = with_generation_prefix(self.row("a", self.EXTRA + "b"), self.SPEC)
+        self.assertEqual(once, self.row(self.EXTRA + "a", self.EXTRA + "b"))
+        self.assertEqual(with_generation_prefix(once, self.SPEC), once)
+
+    def test_user_turns_are_untouched(self):
+        self.assertEqual(with_generation_prefix("<|turn>user\nq<turn|>\n", self.SPEC), "<|turn>user\nq<turn|>\n")
+
+    def test_a_row_that_starts_with_its_prompt_is_returned_as_it_is(self):
+        prompt = "<|turn>user\nq<turn|>\n" + self.HEAD
+        full = prompt + "a<turn|>\n"
+        self.assertEqual(continued_row(prompt, full), full)
+        self.assertEqual(continued_row(prompt, full, self.SPEC), full)
+
+    def test_the_text_is_put_back_in_the_scored_turn_only(self):
+        history = self.row("a") + "<|turn>user\nq<turn|>\n" + self.HEAD
+        full = history + "b<turn|>\n"
+        got = continued_row(history + self.EXTRA, full, self.SPEC)
+        self.assertEqual(got, history + self.EXTRA + "b<turn|>\n")
+        self.assertEqual(got.count(self.EXTRA), 1)
+
+    def test_no_continuation_without_the_spec_or_with_another_mismatch(self):
+        history = "<|turn>user\nq<turn|>\n" + self.HEAD
+        self.assertIsNone(continued_row(history + self.EXTRA, history + "b", None))
+        self.assertIsNone(continued_row("<|turn>user\nother<turn|>\n" + self.HEAD + self.EXTRA, history + "b", self.SPEC))
+        self.assertIsNone(continued_row(history + "something else", history + "b", self.SPEC))
+
+    def test_a_prompt_that_continues_a_model_turn_needs_no_text(self):
+        prompt = "<|turn>user\nq<turn|>\n" + self.HEAD + "<|tool_call>c<tool_call|><|tool_response>r<tool_response|>"
+        self.assertEqual(continued_row(prompt, prompt + "done<turn|>", self.SPEC), prompt + "done<turn|>")
+
+    def test_the_config_block_is_checked(self):
+        self.assertEqual(generation_prefix_problems(None), [])
+        self.assertEqual(generation_prefix_problems(self.SPEC), [])
+        for bad in ("x", {}, {"after": "a"}, {"after": "", "text": "t"}, {"after": "a", "text": 1},
+                    {"after": "a", "text": "t", "more": "m"}):
+            self.assertEqual(len(generation_prefix_problems(bad)), 1, msg=repr(bad))
 
 
 if __name__ == "__main__":
