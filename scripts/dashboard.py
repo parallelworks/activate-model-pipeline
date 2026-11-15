@@ -21,6 +21,10 @@ The server uses the Python standard library only, answers GET only and changes n
 serves holds counts, rates, times and the tail of the run log. It holds no model answers, and paths
 under the repository and the home directory are shortened before they are sent.
 
+The page is the built bundle in scripts/dashboard_dist: index.html, and under assets/ its script, its
+stylesheet and its two fonts. The bundle is built from the source in dashboard/ and is committed, so
+the host of a run needs no Node. The page loads nothing from another host.
+
 Usage: python -I scripts/dashboard.py configs/<model>.json [--port 8765] [--host 127.0.0.1]
                                       [--exit-after-run-end SECONDS]
 """
@@ -36,7 +40,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGE = Path(__file__).resolve().parent / "dashboard.html"
+DIST = Path(__file__).resolve().parent / "dashboard_dist"
+ASSET = re.compile(r"/assets/([A-Za-z0-9_-][A-Za-z0-9._-]*)$")
+ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2"}
+SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
+# The page may load and run only what this server sends: no inline script, no other host.
+CSP = "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'"
 STAGES = ["intake", "data", "baseline", "abliterate", "gate", "finetune", "final", "guard", "release", "monitor", "report"]
 TITLES = {"intake": "Intake", "data": "Prepare data", "baseline": "Baseline evaluation", "abliterate": "Refusal edit (Heretic)",
           "gate": "Gate", "finetune": "Fine-tune", "final": "Final evaluation", "guard": "Guard model screen",
@@ -432,6 +441,28 @@ class State:
         }
 
 
+def page(path):
+    """index.html of the bundle, for the path it was asked under.
+
+    The page names its files as ./assets/<file>. A browser resolves that against the directory of the
+    address, so under an address with no closing slash (/prefix/run) it would ask for /prefix/assets/.
+    For such an address the last segment is written into the references, and they stay under the page."""
+    body = (DIST / "index.html").read_text()
+    last = path.rsplit("/", 1)[-1]
+    if last != "index.html" and SEGMENT.fullmatch(last):
+        body = body.replace('"./assets/', f'"./{last}/assets/')
+    return body.encode()
+
+
+def asset(path):
+    """(content type, bytes) of a file of the bundle, or None. Only a plain file name directly under
+    assets/ is served, so a request cannot name a file outside the bundle."""
+    m = ASSET.search(path)
+    kind = ASSET_TYPES.get(Path(m.group(1)).suffix) if m else None
+    file = DIST / "assets" / m.group(1) if kind else None
+    return (kind, file.read_bytes()) if file and file.is_file() else None
+
+
 def make_handler(state):
     class Handler(BaseHTTPRequestHandler):
         def send(self, code, kind, body):
@@ -440,7 +471,7 @@ def make_handler(state):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")
+            self.send_header("Content-Security-Policy", CSP)
             self.end_headers()
             self.wfile.write(body)
 
@@ -455,7 +486,10 @@ def make_handler(state):
                 return self.send(200, "application/json", body)
             if path.endswith("/healthz"):
                 return self.send(200, "text/plain", b"ok\n")
-            return self.send(200, "text/html; charset=utf-8", PAGE.read_bytes())
+            if "/assets/" in path or path.endswith("/favicon.ico"):   # a file of the bundle, or nothing
+                found = asset(path)
+                return self.send(200, *found) if found else self.send(404, "text/plain", b"not found\n")
+            return self.send(200, "text/html; charset=utf-8", page(path))
 
         def log_message(self, fmt, *args):
             pass

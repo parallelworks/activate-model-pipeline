@@ -7,6 +7,13 @@ schemas/cyclonedx-1.7 holds the CycloneDX 1.7 JSON schema and the two
 schemas it refers to, copied unchanged from the 1.7 tag of
 https://github.com/CycloneDX/specification, Apache License 2.0.
 
+scripts/dashboard_dist holds the built page of the run dashboard. Its
+script, stylesheet and fonts contain third-party software: React and other
+MIT-licensed packages, the @parallelworks/ui components (Apache License
+2.0) and the Geist fonts (SIL Open Font License 1.1). The packages, their
+versions and their license texts are in
+scripts/dashboard_dist/THIRD-PARTY-LICENSES.txt, written by the build.
+
 The pipeline installs and runs other software that this repository does
 not include, each under its own license. The package sets are listed in
 envs/*.lock.txt. Heretic (heretic-llm) is licensed AGPL-3.0; the pipeline

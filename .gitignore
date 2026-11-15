@@ -19,3 +19,5 @@ deployments/*.json
 !deployments/example-tools.json
 # held-back evaluation prompts and other files of one site
 private/
+# the dashboard page is built from dashboard/ into scripts/dashboard_dist; its packages are not committed
+dashboard/node_modules/
