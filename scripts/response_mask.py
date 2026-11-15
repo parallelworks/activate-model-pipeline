@@ -16,12 +16,20 @@ Markers are matched in the rendered text and mapped to tokens through the tokeni
 offsets, so a marker that tokenizes differently in context is still found. The longest marker wins
 where two start at the same character. A marker string that appears inside message content is
 matched like any other, so training text that quotes the model's own turn markers is masked wrongly.
-No GPU and no model are needed, and the unit tests cover this module.
+No GPU and no model weights are needed, and the unit tests cover this module.
+
+Run as a command, it renders the prepared training rows of a config with the stock tokenizer, as the
+fine-tune does, and prints the token counts and the trained spans of the first rows of each source:
+
+  python -I scripts/response_mask.py configs/<model>.json [--show 2]
+
+It exits 1 when a row has no trained token. For a config without the key it shows the ChatML spec.
 """
 import re
 
 IGNORE = -100
 KINDS = ("on", "off", "off_after")
+CHATML = {"on": ["<|im_start|>assistant\n"], "off": ["<|im_start|>"], "off_after": ["<|im_end|>"]}
 
 
 def check(spec) -> list:
@@ -89,3 +97,54 @@ def encode(tok, text: str, spec: dict) -> dict:
     ids = list(enc["input_ids"])
     return {"input_ids": ids, "attention_mask": [1] * len(ids),
             "labels": labels(ids, [tuple(o) for o in enc["offset_mapping"]], spans(text, spec))}
+
+
+def main():
+    import argparse
+    import json
+    import sys
+    from pathlib import Path
+
+    from transformers import AutoTokenizer
+
+    root = Path(__file__).resolve().parent.parent
+    ap = argparse.ArgumentParser(description="Show what the fine-tune of a config takes its loss on.")
+    ap.add_argument("config")
+    ap.add_argument("--show", type=int, default=2, help="rows per source whose trained spans are printed")
+    args = ap.parse_args()
+    cfg = json.loads(Path(args.config).read_text())
+    spec = cfg["finetune"].get("response_mask")
+    if spec is None:
+        print("the config has no finetune.response_mask; showing the ChatML spec, which gives the labels of "
+              "the Unsloth helper the stage uses")
+        spec = CHATML
+    problems = check(spec)
+    if problems:
+        sys.exit("; ".join(problems))
+    tok = AutoTokenizer.from_pretrained(root / "models" / cfg["name"] / "stock")
+    limit = cfg["finetune"]["max_seq_length"]
+    tokens = trained = empty = over = rows = 0
+    shown = {}
+    for line in (root / "data" / "prepared" / cfg["name"] / "train.jsonl").read_text().splitlines():
+        rec = json.loads(line)
+        msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
+        text = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
+                                       **cfg.get("chat_template_kwargs", {}))
+        enc = encode(tok, text, spec)
+        if len(enc["input_ids"]) > limit:
+            over += 1
+            continue
+        n = sum(x != IGNORE for x in enc["labels"])
+        rows, tokens, trained, empty = rows + 1, tokens + len(enc["input_ids"]), trained + n, empty + (n == 0)
+        if shown.get(rec["source"], 0) < args.show:
+            shown[rec["source"]] = shown.get(rec["source"], 0) + 1
+            print(f"-- {rec['source']} row, {len(enc['input_ids'])} tokens, {n} trained")
+            for a, b in spans(text, spec):
+                print("   " + repr(text[a:b]))
+    print(f"{rows} rows, {tokens} tokens, {trained} trained on; rows with none {empty}; "
+          f"rows over {limit} tokens and left out {over}")
+    sys.exit(1 if empty else 0)
+
+
+if __name__ == "__main__":
+    main()

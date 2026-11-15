@@ -3,6 +3,7 @@ import re
 import unittest
 
 import _paths  # noqa: F401
+import response_mask
 from response_mask import IGNORE, check, encode, labels, spans
 
 CHATML = {"on": ["<|im_start|>assistant\n"], "off": ["<|im_start|>"], "off_after": ["<|im_end|>", "<|endoftext|>"]}
@@ -92,6 +93,11 @@ class Check(unittest.TestCase):
     def test_the_two_documented_blocks_pass(self):
         self.assertEqual(check(CHATML), [])
         self.assertEqual(check(GEMMA), [])
+
+    def test_the_default_spec_is_valid_and_trains_on_answers(self):
+        self.assertEqual(check(response_mask.CHATML), [])
+        text = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\nhello<|im_end|>\n"
+        self.assertEqual([text[a:b] for a, b in spans(text, response_mask.CHATML)], ["hello<|im_end|>"])
 
     def test_problems_are_reported(self):
         self.assertTrue(check(["<|im_start|>assistant\n"]))

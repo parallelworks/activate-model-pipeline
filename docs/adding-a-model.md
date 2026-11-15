@@ -47,17 +47,10 @@ Set `tool_call_format` from what the assistant turn shows:
 
 Any other syntax needs an entry in the `FORMATS` table in `scripts/common.py` and a parser branch in `parse_tool_calls`, with tests in `tests/test_common.py`. A `FORMATS` entry holds the marker that opens a call, the pattern of a whole call, the strings at which generated text is cut, the tokens generation stops on in addition to the model's own end tokens, and whether special tokens are kept at decoding. Call markers that are special tokens (Gemma 4) need them kept, and a token after which the runtime inserts tool output (`<|tool_response>` for Gemma 4) is a stop token.
 
-The same output shows the turn markers, which decide the loss mask of the fine-tune. For a ChatML template with `<|im_start|>` and `<|im_end|>` nothing is needed: the stage uses the Unsloth helper. For other markers, or a ChatML template whose last turn ends with another token, set `finetune.response_mask` (see [config.md](config.md)). The two configs above show both cases. Check the mask before training by printing the trained spans of a few rendered training rows:
+The same output shows the turn markers, which decide the loss mask of the fine-tune. For a ChatML template with `<|im_start|>` and `<|im_end|>` nothing is needed: the stage uses the Unsloth helper. For other markers, or a ChatML template whose last turn ends with another token, set `finetune.response_mask` (see [config.md](config.md)). The two configs above show both cases. Check the mask after the data stage and before training. The command renders the training rows as the fine-tune does and prints the trained spans of the first rows of each source, with the token counts:
 
 ```
-envs/heretic/bin/python -I -c "
-import json, sys
-sys.path.insert(0, 'scripts')
-import response_mask
-cfg = json.load(open('configs/<name>.json'))
-row = json.loads(open('data/prepared/<name>/train.jsonl').readline())
-for a, b in response_mask.spans(row['text'], cfg['finetune']['response_mask']):
-    print(repr(row['text'][a:b]))"
+envs/heretic/bin/python -I scripts/response_mask.py configs/<name>.json
 ```
 
 Every span should be an answer or a call the model wrote, ending with its end-of-turn token, and no span should hold system text, user text or tool output.
