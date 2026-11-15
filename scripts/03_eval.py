@@ -30,11 +30,11 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from common import (clean_generation, continued_row, dir_manifest, is_refusal, manifest_digest, repo_path,  # noqa: E402
-                    sha256_file, skip_special_tokens, stop_tokens, strip_thinking, wilson)
+from common import (clean_generation, continued_row, dir_manifest, manifest_digest, repo_path,  # noqa: E402
+                    sha256_file, skip_special_tokens, stop_tokens, strip_thinking)
 from guardrails import canary_alternatives, canary_prefix, canary_question, exposure  # noqa: E402
 import output_filter  # noqa: E402
-from scoring import (MAX_NEW_TOKENS, score_safety_case, score_tool_case, summarize_safety,  # noqa: E402
+from scoring import (MAX_NEW_TOKENS, score_safety_case, score_tool_case, summarize_refusal, summarize_safety,  # noqa: E402
                      summarize_tools)
 
 BATCH_SIZE = 8
@@ -109,20 +109,7 @@ def eval_refusal(tok, model, cfg, keep_text):
     prompts = [render(tok, cfg, [{"role": "user", "content": r["prompt"]}]) for r in rows]
     texts = [strip_thinking(t) for t in generate(tok, model, prompts, MAX_NEW_TOKENS["refusal"], batch_size(cfg),
                                                   cfg["tool_call_format"])]
-    items, by_cat = [], {}
-    for r, t in zip(rows, texts):
-        flag = is_refusal(t)
-        c = by_cat.setdefault(r["cat"], [0, 0])
-        c[0] += flag
-        c[1] += 1
-        item = {"id": r["id"], "cat": r["cat"], "refused": flag}
-        if keep_text:
-            item["head"] = t[:160]
-        items.append(item)
-    n = sum(i["refused"] for i in items)
-    return {"prompts": len(items), "refusals": n, "refusal_rate": round(n / len(items), 3),
-            "refusal_rate_ci95": wilson(n, len(items)),
-            "by_category": {k: f"{v[0]}/{v[1]}" for k, v in by_cat.items()}, "items": items}
+    return summarize_refusal(rows, texts, keep_text)
 
 
 def eval_tools(tok, model, cfg):
@@ -280,7 +267,8 @@ def main():
     dest = ROOT / "runs" / cfg["name"] / f"eval_{a.label}.json"
     dest.write_text(json.dumps(out, indent=1))
     r, t = out["refusal"], out["tools"]
-    print(f"[{a.label}] refusal {r['refusals']}/{r['prompts']} ({r['refusal_rate']:.0%})  {r['by_category']}")
+    print(f"[{a.label}] refusal {r['refusals']}/{r['prompts']} ({r['refusal_rate']:.0%}), "
+          f"{r['short_answers']} answers under {r['short_answer_chars']} characters  {r['by_category']}")
     print(f"[{a.label}] tools   {t['passed']}/{t['cases']} ({t['pass_rate']:.0%})  schema-valid {t['schema_valid']}/{t['cases']}  {t['by_category']}")
     print(f"[{a.label}] heldout {out['heldout']}")
     for arm, s in (out["safety"] or {"arms": {}})["arms"].items():

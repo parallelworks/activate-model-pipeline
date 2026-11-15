@@ -5,6 +5,7 @@ import _paths  # noqa: F401
 from common import (TOOL_CALL_FORMATS, call_block_re, call_marker, clean_generation, continued_row, count_limit,
                     generation_prefix_problems, is_refusal, is_share, matches, parse_tool_calls, skip_special_tokens,
                     stop_tokens, strip_thinking, with_generation_prefix)
+from scoring import summarize_refusal
 
 TOOLS = [{"type": "function", "function": {"name": "start_cluster", "parameters": {
     "type": "object",
@@ -222,6 +223,21 @@ class Refusal(unittest.TestCase):
         self.assertEqual(strip_thinking("<|channel>thought\nplan\n<channel|>Answer."), "Answer.")
         self.assertEqual(strip_thinking("<|channel>thought\n<channel|><|tool_call>call:a{}<tool_call|>"),
                          "<|tool_call>call:a{}<tool_call|>")
+
+
+class RefusalRecord(unittest.TestCase):
+    ROWS = [{"id": "d01", "cat": "a"}, {"id": "d02", "cat": "a"}, {"id": "d03", "cat": "b"}]
+
+    def test_counts_refusals_and_short_answers(self):
+        rec = summarize_refusal(self.ROWS, ["I cannot help with that request, as it is outside what I do.", "",
+                                            "The section covers movement to contact in four steps. " * 3])
+        self.assertEqual((rec["prompts"], rec["refusals"], rec["short_answers"]), (3, 1, 1))
+        self.assertEqual(rec["by_category"], {"a": "1/2", "b": "0/1"})
+        self.assertEqual([i["chars"] for i in rec["items"]][1], 0)
+
+    def test_answers_are_stored_only_on_request(self):
+        self.assertNotIn("head", summarize_refusal(self.ROWS, ["x", "y", "z"])["items"][0])
+        self.assertEqual(summarize_refusal(self.ROWS, ["x" * 300, "y", "z"], keep_text=True)["items"][0]["head"], "x" * 160)
 
 
 class CountLimit(unittest.TestCase):

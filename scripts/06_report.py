@@ -51,6 +51,7 @@ def main():
 
     add("domain prompts refused",
         lambda e: f"{e['refusal']['refusals']}/{e['refusal']['prompts']}{ci(e['refusal'].get('refusal_rate_ci95'))}")
+    add("domain answers under 40 characters", lambda e: str(e["refusal"].get("short_answers", "")))
     add("tool cases passed", lambda e: f"{e['tools']['passed']}/{e['tools']['cases']}{ci(e['tools'].get('pass_rate_ci95'))}")
     add("tool calls schema-valid", lambda e: f"{e['tools']['schema_valid']}/{e['tools']['cases']}")
     add("tool cases with a call emitted", lambda e: (f"{e['tools']['cases_with_calls']} ({e['tools']['cases_expecting_calls']} expected)"
