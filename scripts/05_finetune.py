@@ -5,7 +5,7 @@ Training text is rendered with the model's own chat template, tool calls include
 is taken on assistant turns only. For a ChatML template the Unsloth helper masks the other turns.
 For any other template the config names the turn markers in finetune.response_mask and
 response_mask.py computes the labels. Saves the LoRA adapter and a merged full-precision copy. With
-"merge_method": "stream" in the config the merged copy is written by merge_adapter.py one shard at
+"merge_method": "stream" in the config the merged copy is written by merge_adapter.py one tensor at
 a time, for models whose full weights exceed system memory.
 
 Without --base the stage reads runs/<name>/gate.json and uses the weights named there

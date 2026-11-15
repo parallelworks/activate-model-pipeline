@@ -1,4 +1,4 @@
-"""Shard-by-shard LoRA merge (scripts/merge_adapter.py) on small synthetic weights."""
+"""Tensor-by-tensor LoRA merge (scripts/merge_adapter.py) on small synthetic weights."""
 import json
 import math
 import tempfile
@@ -95,6 +95,32 @@ class Merge(Case):
                          sorted(p.name for p in self.base.glob("*.safetensors")))
         self.assertEqual({v.dtype for v in self.merged().values()}, {torch.bfloat16})
 
+    def test_the_header_and_the_size_of_each_shard_are_kept(self):
+        self.write_base()
+        self.write_adapter()
+        ma.merge(self.base, self.lora, self.out)
+        for source in self.base.glob("*.safetensors"):
+            a, b = source.read_bytes(), (self.out / source.name).read_bytes()
+            n = 8 + int.from_bytes(a[:8], "little")
+            self.assertEqual((a[:n], len(a)), (b[:n], len(b)))
+            self.assertNotEqual(a, b)
+
+    def test_tensors_larger_than_the_copy_chunk_are_copied_whole(self):
+        w = weights()
+        w["model.empty.weight"] = torch.zeros(0, 4, dtype=torch.bfloat16)
+        self.write_base(w)
+        t = self.write_adapter()
+        chunk = ma.CHUNK
+        self.addCleanup(setattr, ma, "CHUNK", chunk)
+        ma.CHUNK = 7   # the embedding below is 80 bytes
+        ma.merge(self.base, self.lora, self.out)
+        got = self.merged()
+        self.assertEqual(set(got), set(w))
+        for key in ("model.embed_tokens.weight", "model.norm.weight"):
+            self.assertTrue(torch.equal(got[key], w[key]))
+        self.assertEqual(tuple(got["model.empty.weight"].shape), (0, 4))
+        self.assertTrue(torch.equal(got[Q + ".weight"], self.expected(w, t, Q, 1.0)))
+
     def test_a_single_file_model_without_an_index_is_merged(self):
         w, t = self.write_base(sharded=False), self.write_adapter()
         record = ma.merge(self.base, self.lora, self.out)
@@ -183,6 +209,38 @@ class Refusals(Case):
         t[f"base_model.model.{Q}.lora_A.weight"] = torch.zeros(2, 5)
         self.write_adapter(t)
         self.refuse("its update is (4, 5)")
+        self.assertFalse(self.out.exists())
+
+    def test_a_matrix_in_a_dtype_the_merge_does_not_update(self):
+        w = weights()
+        w[Q + ".weight"] = torch.ones(4, 4, dtype=torch.int32)
+        self.write_base(w)
+        self.write_adapter()
+        self.refuse("has dtype I32")
+        self.assertFalse(self.out.exists())
+
+    def raw_shard(self, entries, data):
+        """A single-file base whose header is written by hand."""
+        self.write_base(sharded=False)
+        header = json.dumps(entries).encode()
+        (self.base / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + data)
+        self.write_adapter()
+
+    def test_a_shard_with_a_gap_in_its_data(self):
+        self.raw_shard({"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+                        "b": {"dtype": "F32", "shape": [1], "data_offsets": [8, 12]}}, bytes(12))
+        self.refuse("the data of b does not start where the tensor before it ends")
+        self.assertFalse(self.out.exists())
+
+    def test_a_shard_that_is_cut_off(self):
+        self.raw_shard({"a": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}, bytes(5))
+        self.refuse("the header describes 8 bytes of data and the file holds 5")
+
+    def test_a_file_that_is_not_safetensors(self):
+        self.write_base(sharded=False)
+        (self.base / "model.safetensors").write_bytes(b"\xff" * 16)
+        self.write_adapter()
+        self.refuse("is not a safetensors file")
 
     def test_half_of_a_pair(self):
         self.write_base()

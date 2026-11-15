@@ -8,7 +8,7 @@
              Heretic restores that trial, merges it into full weights and saves safetensors,
              then check that the restored trial is the chosen one. With "merge_method": "stream"
              in the config Heretic saves the adapter only and merge_adapter.py merges it into the
-             stock weights one shard at a time, for models whose full weights exceed system memory
+             stock weights one tensor at a time, for models whose full weights exceed system memory
   next       after a gate NO-GO: record the rejection, select the next smaller edit and export
              it; exits 3 when the front holds no smaller edit
   reject     after a gate NO-GO: record the rejection only
@@ -158,7 +158,7 @@ def pareto(work):
 
 
 def merge_method(cfg):
-    """"tool" (the default): Heretic and Unsloth merge. "stream": merge_adapter.py merges shard by shard."""
+    """"tool" (the default): Heretic and Unsloth merge. "stream": merge_adapter.py merges tensor by tensor."""
     method = cfg.get("merge_method", "tool")
     if method not in ("tool", "stream"):
         sys.exit(f"merge_method is '{method}'; it is 'tool' or 'stream'")
