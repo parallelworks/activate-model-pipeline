@@ -14,7 +14,7 @@
   "load_in_4bit": true,
   "tool_call_format": "olmo_function_calls",
   "chat_template_kwargs": {},
-  "system_prompt": "You are a helpful assistant.",
+  "system_prompt": "You are a helpful assistant. You are provided with function signatures within <functions></functions> XML tags. You may call one or more functions to assist with the user query. Output any function calls within <function_calls></function_calls> XML tags. Do not make assumptions about what values to plug into functions.",
   "policy": "policies/agent-tool-policy.json",
   "guard": {
     "repo_id": "ibm-granite/granite-guardian-4.1-8b",
