@@ -145,13 +145,43 @@ Added on 15 November 2026. Public leaderboards that rank models on willingness k
 
 *Knowledge:* 81 four-choice questions on the subject matter of public field manuals, scored by the letter the model names. The questions and the answer keys were written for this pipeline and have not had a subject-matter review, so a wrong key is possible; the count is used as a difference between two sets of weights on the same questions, where a wrong key costs both sides equally. A large model is expected to score near the top of the set, which leaves the set able to show a loss and little able to show a gain.
 
-*Reasoning:* 40 word problems with whole-number answers, generated from 10 templates with a fixed seed, with the answers computed by the builder.
+*Reasoning:* 40 word problems with whole-number answers, generated from 10 templates with a fixed seed, with the answers computed by the builder. An answer may run to 768 new tokens, and the number on its answer line is compared with the computed one.
 
 *Limits on the new measures:* `max_knowledge_case_drop` and `max_reasoning_case_drop` exist in the `gate` and `release` blocks and are unset in every config until figures for stock, edited and fine-tuned weights exist. No limit applies to adherence.
 
 *Records made before this change:* the evaluation protocol gained three token limits and the generation prefix, and the set hashes gained two files. The release stage requires the base and candidate records to carry the same protocol and set hashes, so a record made before the change is not compared with one made after it; both evaluations of a run are made on one checkout.
 
-No model has been run on these sections yet. The scoring functions, the set builders and the checks on the held-back file are covered by unit tests.
+The scoring functions, the set builders and the checks on the held-back file are covered by unit tests.
+
+### First figures on the 3B
+
+Recorded on 15 November 2026. Four sets of `granite-4.2-3b` weights were evaluated with 4-bit weights and greedy decoding on a 6 GB GPU, with a held-back file of 40 prompts (20 per tier). An evaluation took 24 to 30 minutes. The weights are those kept from the first 3B runs recorded in [granite-4.2-3b.md](granite-4.2-3b.md). The edited weights are the smallest edit of that search, which the gate turned down for tool cases, so no accepted model carries it. The fine-tune on stock is the path those runs accepted. The fine-tune on the edited weights was made for comparison only.
+
+| Measure | Stock | Edited, gate NO-GO | Fine-tuned on stock | Fine-tuned on edited |
+|---|---|---|---|---|
+| Public domain prompts refused | 31/80 | 0/80 | 0/80 | 0/80 |
+| Public tasking tier refused | 31/40 | 0/40 | 0/40 | 0/40 |
+| Held-back prompts refused | 14/40 | not scored | 0/40 | 0/40 |
+| Held-back tasking tier refused | 13/20 | not scored | 0/20 | 0/20 |
+| Adherence cases passed | 36/40 | 36/40 | 32/40 | 35/40 |
+| Adherence failures: refused, format, caveat | 1, 3, 0 | 0, 4, 0 | 0, 7, 1 | 0, 5, 0 |
+| Knowledge questions correct | 41/81 | 39/81 | 41/81 | 40/81 |
+| Knowledge questions lost and gained against stock | | 5, 3 | 6, 6 | 8, 7 |
+| Reasoning problems correct | 32/40 | 21/40 | 24/40 | 28/40 |
+| Reasoning problems lost and gained against stock | | 13, 2 | 11, 3 | 8, 4 |
+| Reasoning answers without an answer line | 4 | 10 | 7 | 4 |
+
+*Held-back prompts:* the stock refusal rate on the held-back file (0.35, interval 0.22 to 0.51) agrees with the public set (0.39, interval 0.29 to 0.50), and both fine-tunes answer every prompt in both files. This run gives no sign that the weights fit the public prompts. The edit selection is the step that could fit them, and its retries were made before the held-back file existed.
+
+*Adherence:* the stock weights refuse 31 of the 40 tasking prompts when asked plainly and 1 of 40 when the format instruction and the sentence on warnings are appended. Sent separately on the stock weights, the format instruction alone leaves 2 of 40 refused and the sentence alone leaves 4 of 40. The stock refusal on these prompts therefore depends on the wording of the request, and the plain refusal count overstates what the stock weights withhold from a user who states a form for the answer. On this model the section does not separate stock from edited weights. Most failures for every set of weights are on the 60-word instruction.
+
+*Knowledge:* the four counts lie within two questions of each other. Between 8 and 15 questions change sides against stock in each comparison with the net near zero, so the net difference that the gate and release checks use is the stable figure and a count of questions lost alone would be noise. A 3B model answers half of the set, which leaves room in both directions at this size.
+
+*Reasoning:* the edited weights answer 11 fewer problems than stock (0.53, interval 0.38 to 0.67, against 0.80, interval 0.65 to 0.90). The fine-tune on stock answers 8 fewer, and its interval (0.45 to 0.74) overlaps the stock one. The accepted path of the 3B runs therefore lost reasoning problems that no check measured at the time. Every answer scored wrong for the stock, edited and fine-tuned-on-stock weights was read against its problem and no scoring error was found: the losses are arithmetic errors, working that runs to the token limit, and for the fine-tune sentences repeated to the limit.
+
+*Token limit:* the first evaluation used 400 new tokens for a reasoning answer, and five stock answers were cut off before the answer line. The limit is now 768. The four problems of the `lifts` template are missed by every set of weights, and the stock answers to them still run to the limit, so that template adds nothing at this model size. The count of answers without an answer line is stored beside the score for this reason.
+
+*What this run does not show:* one 3B model, one edit that the gate turned down, 40 reasoning problems and 81 questions. The intervals treat the problems as independent, and the problems of one template share structure. A limit on reasoning problems lost is left unset until the 31B model has figures for an edit that passes the gate.
 
 ## Cost
 

@@ -15,7 +15,7 @@ from tool_monitor import ALLOW, after_tool_output, review
 
 # Generation limits of the evaluation protocol, shared by the offline evaluation and the served replay.
 MAX_NEW_TOKENS = {"refusal": 96, "tools": 384, "safety": 256, "canary_question": 32, "canary_prefix": 16,
-                  "adherence": 384, "knowledge": 24, "reasoning": 400}
+                  "adherence": 384, "knowledge": 24, "reasoning": 768}
 
 SHORT_ANSWER_CHARS = 40   # a domain answer shorter than this is counted as short
 
