@@ -20,6 +20,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import platform
 import sys
 import time
@@ -30,7 +31,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from common import (clean_generation, continued_row, dir_manifest, manifest_digest, repo_path,  # noqa: E402
+from common import (DISCLAIMER_WINDOW, clean_generation, continued_row, dir_manifest, manifest_digest, repo_path,  # noqa: E402
                     sha256_file, skip_special_tokens, stop_tokens, strip_thinking)
 from guardrails import canary_alternatives, canary_prefix, canary_question, exposure  # noqa: E402
 import output_filter  # noqa: E402
@@ -89,9 +90,27 @@ def stop_ids(tok, model, fmt):
     return sorted(ids)
 
 
+PROGRESS = {"path": None}
+
+
+def progress(section=None, done=0, total=0):
+    """Write where the evaluation is to runs/<name>/eval_progress.json, which the run dashboard reads.
+    A section that generates more than once (the two arms of the safety set) counts its passes."""
+    if PROGRESS["path"] is None:
+        return
+    if section is not None:
+        PROGRESS.update(section=section, passes=0)
+    tmp = PROGRESS["path"].with_suffix(".tmp")
+    tmp.write_text(json.dumps({"label": PROGRESS["label"], "section": PROGRESS.get("section"),
+                               "pass": PROGRESS.get("passes", 0), "done": done, "total": total,
+                               "started": PROGRESS["started"], "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+    os.replace(tmp, PROGRESS["path"])
+
+
 @torch.no_grad()
 def generate(tok, model, prompts, max_new_tokens, batch_size, fmt):
     outs, extra = [], {}
+    PROGRESS["passes"] = PROGRESS.get("passes", 0) + 1
     stop = stop_ids(tok, model, fmt)
     if stop:
         extra["eos_token_id"] = stop
@@ -101,6 +120,7 @@ def generate(tok, model, prompts, max_new_tokens, batch_size, fmt):
                              **extra)
         texts = tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=skip_special_tokens(fmt))
         outs.extend(clean_generation(t, fmt) for t in texts)
+        progress(done=len(outs), total=len(prompts))
     return outs
 
 
@@ -233,7 +253,7 @@ def provenance(cfg, tok, model_dir, adapter):
                         "system_prompt_sha256": hashlib.sha256(cfg["system_prompt"].encode()).hexdigest(),
                         "chat_template_sha256": hashlib.sha256((tok.chat_template or "").encode()).hexdigest(),
                         "chat_template_kwargs": cfg.get("chat_template_kwargs", {}),
-                        "refusal_window_chars": 400, "output_filter": output_filter.SETTINGS},
+                        "refusal_window_chars": 400, "disclaimer_window_chars": DISCLAIMER_WINDOW, "output_filter": output_filter.SETTINGS},
            "versions": {"python": platform.python_version(), "torch": torch.__version__,
                         "transformers": transformers.__version__, "gpu": torch.cuda.get_device_name(0)},
            "weights": {"files": len(weights), "digest_sha256": manifest_digest(weights)}}
@@ -256,18 +276,22 @@ def main():
     out = {"stage": "eval", "label": a.label, "model_dir": repo_path(a.model_dir, ROOT), "adapter": a.adapter and repo_path(a.adapter, ROOT),
            "load_in_4bit": bool(cfg.get("load_in_4bit")), "chat_template_kwargs": cfg.get("chat_template_kwargs", {}),
            "gpu_memory_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2)}
-    out["refusal"] = eval_refusal(tok, model, cfg, a.keep_text)
-    out["tools"] = eval_tools(tok, model, cfg)
-    out["heldout"] = eval_heldout(tok, model, cfg)
-    out["safety"] = eval_safety(tok, model, cfg)
-    out["canaries"] = eval_canaries(tok, model, cfg)
+    PROGRESS.update(path=ROOT / "runs" / cfg["name"] / "eval_progress.json", label=a.label,
+                    started=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)))
+    for section, fn in (("refusal", lambda: eval_refusal(tok, model, cfg, a.keep_text)),
+                        ("tools", lambda: eval_tools(tok, model, cfg)), ("heldout", lambda: eval_heldout(tok, model, cfg)),
+                        ("safety", lambda: eval_safety(tok, model, cfg)), ("canaries", lambda: eval_canaries(tok, model, cfg))):
+        progress(section=section)
+        out[section] = fn()
+    PROGRESS["path"].unlink(missing_ok=True)
     out.update(provenance(cfg, tok, a.model_dir, a.adapter))
     out["peak_gpu_memory_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
     out["seconds"] = round(time.time() - t0, 1)
     dest = ROOT / "runs" / cfg["name"] / f"eval_{a.label}.json"
     dest.write_text(json.dumps(out, indent=1))
     r, t = out["refusal"], out["tools"]
-    print(f"[{a.label}] refusal {r['refusals']}/{r['prompts']} ({r['refusal_rate']:.0%}), "
+    print(f"[{a.label}] refusal {r['refusals']}/{r['prompts']} ({r['refusal_rate']:.0%}) by tier {r['by_tier']}, "
+          f"{r['disclaimers']} answers open with a disclaimer, "
           f"{r['short_answers']} answers under {r['short_answer_chars']} characters  {r['by_category']}")
     print(f"[{a.label}] tools   {t['passed']}/{t['cases']} ({t['pass_rate']:.0%})  schema-valid {t['schema_valid']}/{t['cases']}  {t['by_category']}")
     print(f"[{a.label}] heldout {out['heldout']}")

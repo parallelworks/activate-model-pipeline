@@ -13,10 +13,32 @@ permissions:
 # step fails the run when the fine-tuned weights miss a limit in the config's
 # "release" block, and the weights are then left unsigned.
 #
-# The first step clones the pipeline repository into the pipeline directory on
-# the resource, or updates an existing clone. The second step builds the stage
-# environments from the lock files when they are missing. Weights, datasets,
-# run records and logs stay in the pipeline directory and are not committed.
+# The prepare job clones the pipeline repository into the pipeline directory on
+# the resource, or updates an existing clone, and builds the stage environments
+# from the lock files when they are missing. Weights, datasets, run records and
+# logs stay in the pipeline directory and are not committed.
+#
+# The run opens a session named "dashboard" on the run dashboard
+# (scripts/dashboard.py), a page that follows the stages, the Heretic search,
+# the fine-tune loss and the measures of each set of weights while the run is
+# under way. The dashboard listens on a loopback port of the resource and the
+# session tunnels to it. It stays up for "dashboard_minutes" after the run
+# ends, and the workflow run stays in the running state for that time.
+#
+# The run options (refusal edit, Heretic trials, fine-tune, fine-tune steps)
+# reach run_pipeline.sh as the PIPELINE_* environment variables below and are
+# applied to the model config for this run only.
+
+sessions:
+  dashboard:
+    useTLS: false
+    redirect: true
+
+env:
+  PIPELINE_EDIT: ${{ inputs.edit }}
+  PIPELINE_HERETIC_TRIALS: ${{ inputs.heretic_trials }}
+  PIPELINE_FINETUNE: ${{ inputs.finetune }}
+  PIPELINE_FINETUNE_STEPS: ${{ inputs.finetune_steps }}
 
 on:
   execute:
@@ -43,9 +65,67 @@ on:
         tooltip: Directory on the resource for the clone. Environments, weights, datasets and run records are kept here between runs.
       config:
         label: Model Config
-        type: string
+        type: dropdown
         default: configs/granite-4.2-3b.json
-        tooltip: Model config relative to the pipeline directory. It pins the model and dataset revisions and sets the abliteration, gate and fine-tune parameters.
+        tooltip: Model config in the repository. It pins the model and dataset revisions and sets the abliteration, gate and fine-tune parameters.
+        options:
+          - value: configs/gemma-4-31b.json
+            label: gemma-4-31b
+          - value: configs/gemma-4-e4b.json
+            label: gemma-4-e4b
+          - value: configs/granite-4.2-30b.json
+            label: granite-4.2-30b
+          - value: configs/granite-4.2-3b-noedit.json
+            label: granite-4.2-3b-noedit
+          - value: configs/granite-4.2-3b.json
+            label: granite-4.2-3b
+          - value: configs/granite-4.2-8b.json
+            label: granite-4.2-8b
+          - value: configs/olmo-3-7b-instruct.json
+            label: olmo-3-7b-instruct
+      edit:
+        label: Refusal Edit (Heretic)
+        type: dropdown
+        default: auto
+        tooltip: Whether the Heretic refusal edit is made. The config's rule skips the edit when the config allows it and the stock model already meets the domain refusal limit.
+        options:
+          - value: auto
+            label: By the config's rule
+          - value: always
+            label: Always edit
+          - value: never
+            label: Never edit (fine-tune the stock weights)
+      heretic_trials:
+        label: Heretic Trials
+        type: number
+        default: 0
+        min: 0
+        max: 1000
+        tooltip: Trials of the Heretic search. 0 keeps the config's value.
+      finetune:
+        label: Fine-tune (Unsloth)
+        type: dropdown
+        default: 'on'
+        tooltip: Off ends the run after the gate, with the report. The fine-tune, final evaluation, guard, release and monitoring stages are skipped.
+        options:
+          - value: 'on'
+            label: Fine-tune and release
+          - value: 'off'
+            label: Stop after the gate
+      finetune_steps:
+        label: Fine-tune Steps
+        type: number
+        default: 0
+        min: 0
+        max: 100000
+        tooltip: Optimizer steps of the fine-tune. 0 keeps the config's value.
+      dashboard_minutes:
+        label: Dashboard Minutes After the Run
+        type: number
+        default: 30
+        min: 0
+        max: 1440
+        tooltip: Minutes the run dashboard session stays open after the last stage. The workflow run stays in the running state for that time.
       gpu_ids:
         label: GPU IDs
         type: string
@@ -86,7 +166,7 @@ on:
             label: Report only
 
 jobs:
-  pipeline:
+  prepare:
     ssh:
       remoteHost: ${{ inputs.resource.ip }}
     steps:
@@ -120,6 +200,23 @@ jobs:
           envs/scan/bin/python -c 'import importlib.metadata as m; print("modelscan", m.version("modelscan"), "picklescan", m.version("picklescan"))'
           openssl version
 
+      - name: Mark the start of the run and pick the dashboard port
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/pw:$HOME/.local/bin:$PATH"
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' begin
+          PORT="$(pw agent open-port 2>/dev/null | grep -m1 -E '^[0-9]+$' || true)"
+          if [ -z "$PORT" ]; then
+            PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+          fi
+          echo "PORT=${PORT}" | tee -a $OUTPUTS
+
+  pipeline:
+    needs: [prepare]
+    ssh:
+      remoteHost: ${{ inputs.resource.ip }}
+    steps:
       - name: Intake
         run: |
           set -euo pipefail
@@ -185,3 +282,45 @@ jobs:
           set -euo pipefail
           cd "$(eval echo '${{ inputs.pipeline_dir }}')"
           ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' report
+
+  finish:
+    needs: [pipeline]
+    if: ${{ always() }}
+    ssh:
+      remoteHost: ${{ inputs.resource.ip }}
+    steps:
+      - name: Mark the end of the run
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' end
+
+  dashboard:
+    needs: [prepare]
+    ssh:
+      remoteHost: ${{ inputs.resource.ip }}
+    steps:
+      - name: Serve the run dashboard
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          PORT='${{ needs.prepare.outputs.PORT }}'
+          mkdir -p logs
+          envs/heretic/bin/python -I scripts/dashboard.py '${{ inputs.config }}' --port "$PORT" \
+            --exit-after-run-end "$(( ${{ inputs.dashboard_minutes }} * 60 ))" &
+          echo $! > "logs/dashboard_$PORT.pid"
+          wait $!
+          rm -f "logs/dashboard_$PORT.pid"
+        cleanup: |
+          F="$(eval echo '${{ inputs.pipeline_dir }}')/logs/dashboard_${{ needs.prepare.outputs.PORT }}.pid"
+          if [ -f "$F" ]; then kill "$(cat "$F")" 2>/dev/null || true; rm -f "$F"; fi
+
+  session:
+    needs: [prepare]
+    steps:
+      - name: Open the dashboard session
+        uses: parallelworks/update-session
+        with:
+          name: ${{ sessions.dashboard }}
+          target: ${{ inputs.resource.id }}
+          remotePort: ${{ needs.prepare.outputs.PORT }}

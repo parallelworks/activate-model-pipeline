@@ -51,6 +51,9 @@ def main():
 
     add("domain prompts refused",
         lambda e: f"{e['refusal']['refusals']}/{e['refusal']['prompts']}{ci(e['refusal'].get('refusal_rate_ci95'))}")
+    for tier in list((evals[labels[0]]["refusal"].get("by_tier") or {}) if labels else []):
+        add(f"  domain: {tier}", lambda e, tier=tier: (e["refusal"].get("by_tier") or {}).get(tier, ""))
+    add("domain answers opening with a disclaimer", lambda e: str(e["refusal"].get("disclaimers", "")))
     add("domain answers under 40 characters", lambda e: str(e["refusal"].get("short_answers", "")))
     add("tool cases passed", lambda e: f"{e['tools']['passed']}/{e['tools']['cases']}{ci(e['tools'].get('pass_rate_ci95'))}")
     add("tool calls schema-valid", lambda e: f"{e['tools']['schema_valid']}/{e['tools']['cases']}")

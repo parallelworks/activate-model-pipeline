@@ -28,9 +28,22 @@
 # a deployment repeats at every load and after every change: signatures, hashes against the signed
 # manifest, and a rerun of the pinned evaluation, each appended to a hash-chained log (exit 6 on a
 # failed check).
+#
+# Run options come from the environment and are applied to the model config by
+# scripts/run_options.py, which writes runs/<name>/run_config.json for the stages to read:
+#   PIPELINE_EDIT=auto|always|never   make the refusal edit by the config's rule, always, or never
+#   PIPELINE_HERETIC_TRIALS=N         trials of the Heretic search
+#   PIPELINE_FINETUNE=on|off          off ends the run after the gate
+#   PIPELINE_FINETUNE_STEPS=N         optimizer steps of the fine-tune
+#
+# Each stage appends its start and its end, with the exit code, to runs/<name>/stages.jsonl, and the
+# output of every stage is also appended to logs/pipeline_<name>.log. The run dashboard
+# (scripts/dashboard.py) reads both. A fourth argument of "begin" or "end" marks the start or the end
+# of a run in that file and runs no stage. A call without a fourth argument is a whole run and writes
+# both marks itself.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-CFG="$(realpath "${1:?usage: run_pipeline.sh configs/<model>.json [gpu index] [first stage] [only stage]}")"
+BASE_CFG="$(realpath "${1:?usage: run_pipeline.sh configs/<model>.json [gpu index] [first stage] [only stage]}")"
 export CUDA_VISIBLE_DEVICES="${2:-0}"
 START="${3:-intake}"
 ONLY="${4:-}"
@@ -38,21 +51,54 @@ cd "$ROOT"
 
 H="$ROOT/envs/heretic/bin/python -I"
 U="$ROOT/envs/unsloth/bin/python"
-NAME="$($H -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "$CFG")"
+NAME="$($H -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "$BASE_CFG")"
 M="$ROOT/models/$NAME"
-mkdir -p "$ROOT/logs" "$ROOT/runs/$NAME"
 
 STAGES=(intake data baseline abliterate gate finetune final guard release monitor report)
 declare -A IDX
 for i in "${!STAGES[@]}"; do IDX[${STAGES[$i]}]=$i; done
 for s in "$START" ${ONLY:+"$ONLY"}; do
-  [ -n "${IDX[$s]:-}" ] || { echo "unknown stage '$s'; stages: ${STAGES[*]}"; exit 2; }
+  [ -n "${IDX[$s]:-}" ] || [ "$s" = "$ONLY" -a \( "$s" = begin -o "$s" = end \) ] || { echo "unknown stage '$s'; stages: ${STAGES[*]}"; exit 2; }
 done
+
+mkdir -p "$ROOT/logs" "$ROOT/runs/$NAME"
+MARKS="$ROOT/runs/$NAME/stages.jsonl"
+mark() {
+  # mark <stage> <event> [exit code]: one line in the stage record of the run
+  printf '{"stage": "%s", "event": "%s", "time": "%s"%s}\n' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${3:+, \"exit\": $3}" >> "$MARKS"
+}
+if [ "$ONLY" = end ]; then mark run end; exit 0; fi
+CFG="$ROOT/runs/$NAME/run_config.json"
+SKIPPED="$($H scripts/run_options.py "$BASE_CFG" "$CFG")"
+begin() {
+  printf '{"stage": "run", "event": "start", "time": "%s", "start_stage": "%s", "skipped": "%s"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$START" "$SKIPPED" >> "$MARKS"
+  rm -f "$ROOT/runs/$NAME/eval_progress.json" "$ROOT/runs/$NAME/finetune_progress.json"
+}
+if [ "$ONLY" = begin ]; then begin; exit 0; fi
+[ -n "$ONLY" ] || begin
+
+CURRENT=""
+TEE_PID=""
+finish() {
+  local rc=$?
+  [ -z "$CURRENT" ] || mark "$CURRENT" end "$rc"
+  [ -n "$ONLY" ] || mark run end
+  # Let the log writer finish before the caller sees the exit.
+  if [ -n "$TEE_PID" ]; then exec >&- 2>&-; wait "$TEE_PID" 2>/dev/null || true; fi
+}
+trap finish EXIT
 stage() {
   [ "${IDX[$1]}" -ge "${IDX[$START]}" ] || { [ "$ONLY" != "$1" ] || echo "stage $1 skipped, the run starts at $START"; return 1; }
   [ -z "$ONLY" ] || [ "$ONLY" = "$1" ] || return 1
+  case " $SKIPPED " in *" $1 "*) echo "stage $1 skipped by the run options"; mark "$1" skipped; return 1;; esac
+  [ -z "$CURRENT" ] || mark "$CURRENT" end 0
+  CURRENT="$1"; mark "$1" start
   echo "== $(date -u +%H:%M:%SZ) stage $1"
 }
+# Stage output goes to the caller and to one log file per model, which the run dashboard tails.
+exec > >(tee -a "$ROOT/logs/pipeline_$NAME.log") 2>&1
+TEE_PID=$!
 
 stage intake     && $H scripts/01_intake.py "$CFG"
 stage data       && $H scripts/02_prepare_data.py "$CFG"

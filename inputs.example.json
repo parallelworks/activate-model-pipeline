@@ -4,6 +4,11 @@
   "repository_branch": "main",
   "pipeline_dir": "~/activate-model-pipeline",
   "config": "configs/granite-4.2-3b.json",
+  "edit": "auto",
+  "heretic_trials": 0,
+  "finetune": "on",
+  "finetune_steps": 0,
+  "dashboard_minutes": 30,
   "gpu_ids": "0",
   "guard_gpu_id": "0",
   "start_stage": "intake"

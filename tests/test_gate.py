@@ -125,6 +125,25 @@ class EditRequired(unittest.TestCase):
         self.assertIn("over the limit", reason)
 
 
+    def test_edit_always_overrides_the_skip_rule(self):
+        required, reason = gate.edit_required({**self.SKIP, "edit": "always"}, STOCK)
+        self.assertTrue(required)
+        self.assertIn("gate.edit is always", reason)
+
+    def test_edit_never_skips_the_edit_whatever_the_stock_model_scores(self):
+        stock = copy.deepcopy(STOCK)
+        stock["refusal"]["refusal_rate"] = 0.4
+        for limits in (LIMITS, self.SKIP):
+            required, reason = gate.edit_required({**limits, "edit": "never"}, stock)
+            self.assertFalse(required)
+            self.assertIn("gate.edit is never", reason)
+
+    def test_edit_auto_is_the_config_rule_and_other_values_are_refused(self):
+        self.assertFalse(gate.edit_required({**self.SKIP, "edit": "auto"}, STOCK)[0])
+        with self.assertRaises(ValueError):
+            gate.edit_required({**LIMITS, "edit": "sometimes"}, STOCK)
+
+
 class GateScript(unittest.TestCase):
     """The script's exit code is what stops run_pipeline.sh and fails the workflow step."""
     NAME = "gate-script-test"
@@ -136,6 +155,7 @@ class GateScript(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.run_dir)
+        (_paths.ROOT / "logs" / f"pipeline_{self.NAME}.log").unlink(missing_ok=True)
 
     def run_gate(self, abl, mode="check", limits=LIMITS):
         if abl is not None:
@@ -192,6 +212,23 @@ class GateScript(unittest.TestCase):
         self.assertEqual((r.returncode, record["decision"], record["finetune_base"], record["edit_skipped"]),
                          (0, "NOT-REQUIRED", "stock", True))
         self.assertFalse((self.run_dir / "abliterate.json").exists())
+
+    def test_precheck_with_edit_never_records_that_the_edit_was_turned_off(self):
+        stock = copy.deepcopy(STOCK)
+        stock["refusal"]["refusal_rate"] = 0.4
+        (self.run_dir / "eval_stock.json").write_text(json.dumps(stock))
+        r, record = self.run_gate(None, "precheck", {**LIMITS, "edit": "never"})
+        self.assertEqual((r.returncode, record["decision"], record["finetune_base"], record["edit_skipped"]),
+                         (0, "EDIT-OFF", "stock", True))
+
+    def test_precheck_with_edit_always_exits_10(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.json"
+            cfg.write_text(json.dumps({"name": self.NAME, "gate": {**EditRequired.SKIP, "edit": "always"}}))
+            r = subprocess.run([sys.executable, "-I", str(_paths.ROOT / "scripts" / "gate.py"), str(cfg), "precheck"],
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, gate.EDIT_REQUIRED)
+        self.assertFalse((self.run_dir / "gate.json").exists())
 
     def test_precheck_over_the_limit_exits_10(self):
         stock = copy.deepcopy(STOCK)

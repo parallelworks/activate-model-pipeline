@@ -25,12 +25,43 @@ from pathlib import Path
 
 import torch
 from datasets import Dataset
+from transformers import TrainerCallback
 from trl import SFTConfig, SFTTrainer
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import response_mask  # noqa: E402
 from common import generation_prefix_problems, repo_path, with_generation_prefix  # noqa: E402
+
+
+class Progress(TrainerCallback):
+    """Write the step, the elapsed time and the loss so far to runs/<name>/finetune_progress.json, which
+    the run dashboard reads while the stage runs."""
+
+    def __init__(self, path, max_steps):
+        self.path, self.max_steps, self.t0, self.curve = path, max_steps, time.time(), []
+        self.write("loading", 0)
+
+    def write(self, phase, step):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"phase": phase, "step": step, "max_steps": self.max_steps,
+                                   "train_seconds": round(time.time() - self.t0, 1) if phase != "loading" else 0,
+                                   "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "loss_curve": self.curve}))
+        tmp.replace(self.path)
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        self.t0 = time.time()
+        self.write("training", 0)
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if logs and "loss" in logs:
+            self.curve.append({"step": state.global_step, "loss": round(logs["loss"], 4)})
+
+    def on_step_end(self, args, state, control, **kwargs):
+        self.write("training", state.global_step)
+
+    def on_train_end(self, args, state, control, **kwargs):
+        self.write("merging", state.global_step)
 
 
 def main():
@@ -44,6 +75,7 @@ def main():
     a = ap.parse_args()
     cfg = json.loads(Path(a.config).read_text())
     ft, name = cfg["finetune"], cfg["name"]
+    (ROOT / "runs" / name / "finetune_progress.json").unlink(missing_ok=True)   # left by an earlier run
     if a.max_steps:
         ft["max_steps"] = a.max_steps
     if a.batch_size:
@@ -110,6 +142,7 @@ def main():
 
     trainer = SFTTrainer(
         model=model, tokenizer=text_tok, train_dataset=ds,
+        callbacks=[Progress(ROOT / "runs" / name / "finetune_progress.json", ft["max_steps"])],
         args=SFTConfig(
             dataset_text_field="text", max_length=ft["max_seq_length"],
             per_device_train_batch_size=ft["batch_size"], gradient_accumulation_steps=ft["grad_accum"],

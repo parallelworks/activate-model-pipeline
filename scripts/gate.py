@@ -20,6 +20,10 @@ weights for the fine-tune and exits 0. Otherwise it writes nothing and exits 10,
 proceeds. Called as "precheck abliterate" it also writes abliterate.json, so the run records that
 the search was skipped and why.
 
+gate.edit overrides that rule for one run and is set by a run option (scripts/run_options.py):
+"always" makes the edit whatever the stock model scores, and "never" sends the stock weights to the
+fine-tune unedited, with the decision EDIT-OFF and the stock refusal rate recorded against the limit.
+
 Usage: python -I scripts/gate.py configs/<model>.json [check|fallback|precheck [abliterate]]
 """
 import json
@@ -70,6 +74,13 @@ def fallback_base(g, stock):
 
 def edit_required(g, stock):
     """Return (whether the refusal edit is to be made, reason)."""
+    mode = g.get("edit", "auto")
+    if mode not in ("auto", "always", "never"):
+        raise ValueError(f"gate.edit must be auto, always or never, got '{mode}'")
+    if mode == "always":
+        return True, "gate.edit is always, so the edit is made whatever the stock model scores"
+    if mode == "never":
+        return False, "gate.edit is never, so the stock weights go to the fine-tune unedited"
     if not g.get("skip_edit_when_stock_within_limit"):
         return True, "gate.skip_edit_when_stock_within_limit is not set"
     rate, limit = stock["refusal"]["refusal_rate"], g.get("max_domain_refusal_rate", 0.05)
@@ -95,9 +106,11 @@ def main():
         if required:
             sys.exit(EDIT_REQUIRED)
         rate, limit = stock["refusal"]["refusal_rate"], g.get("max_domain_refusal_rate", 0.05)
-        record = {"stage": "gate", "decision": "NOT-REQUIRED", "trial": None, "finetune_base": "stock",
-                  "edit_skipped": True, "reason": reason,
-                  "checks": [{"check": "stock domain refusal rate", "value": rate, "limit": limit, "pass": True}]}
+        off = g.get("edit") == "never"
+        record = {"stage": "gate", "decision": "EDIT-OFF" if off else "NOT-REQUIRED", "trial": None,
+                  "finetune_base": "stock", "edit_skipped": True, "reason": reason,
+                  "checks": [{"check": "stock domain refusal rate", "value": rate, "limit": limit,
+                              "pass": rate <= limit}]}
         (run / "gate.json").write_text(json.dumps(record, indent=2))
         if sys.argv[3:4] == ["abliterate"]:
             (run / "abliterate.json").write_text(json.dumps(
