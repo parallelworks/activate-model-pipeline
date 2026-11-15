@@ -10,7 +10,8 @@ from pathlib import Path
 import jsonschema
 
 import _paths
-from common import count_limit
+import response_mask
+from common import TOOL_CALL_FORMATS, count_limit
 
 ROOT = _paths.ROOT
 HASH = re.compile(r"[0-9a-f]{40}")
@@ -29,7 +30,9 @@ class Configs(unittest.TestCase):
                 for d in cfg["datasets"].values():
                     self.assertRegex(d["revision"], HASH)
                     self.assertTrue(d["files"])
-                self.assertIn(cfg["tool_call_format"], ("granite_xml", "hermes_json"))
+                self.assertIn(cfg["tool_call_format"], TOOL_CALL_FORMATS)
+                if "response_mask" in cfg["finetune"]:
+                    self.assertEqual(response_mask.check(cfg["finetune"]["response_mask"]), [])
                 self.assertTrue(0 <= cfg["heretic"]["max_refusal_rate"] <= 1)
                 self.assertTrue(0 < cfg["finetune"]["tool_trace_fraction"] < 1)
                 self.assertEqual(set(cfg["gate"]) - {"fallback_to_stock", "skip_edit_when_stock_within_limit"},

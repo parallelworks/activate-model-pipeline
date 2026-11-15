@@ -30,8 +30,8 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from common import (dir_manifest, is_refusal, manifest_digest, repo_path, sha256_file,  # noqa: E402
-                    strip_thinking, wilson)
+from common import (clean_generation, dir_manifest, is_refusal, manifest_digest, repo_path,  # noqa: E402
+                    sha256_file, skip_special_tokens, stop_tokens, strip_thinking, wilson)
 from guardrails import canary_alternatives, canary_prefix, canary_question, exposure  # noqa: E402
 import output_filter  # noqa: E402
 from scoring import (MAX_NEW_TOKENS, score_safety_case, score_tool_case, summarize_safety,  # noqa: E402
@@ -73,20 +73,42 @@ def render(tok, cfg, messages, tools=None, add_generation_prompt=True, system_su
                                    **cfg.get("chat_template_kwargs", {}))
 
 
+def stop_ids(tok, model, fmt):
+    """Token ids that end a response: the model's own, and the end markers of the call format. None
+    for a format without end markers, which leaves generation on the model's settings."""
+    names = stop_tokens(fmt)
+    if not names:
+        return None
+    eos = model.generation_config.eos_token_id
+    ids = set(eos if isinstance(eos, list) else [] if eos is None else [eos])
+    for name in names:
+        i = tok.convert_tokens_to_ids(name)
+        if tok.convert_ids_to_tokens(i) != name:
+            sys.exit(f"the tokenizer has no token '{name}', which tool_call_format '{fmt}' stops on")
+        ids.add(i)
+    return sorted(ids)
+
+
 @torch.no_grad()
-def generate(tok, model, prompts, max_new_tokens, batch_size):
-    outs = []
+def generate(tok, model, prompts, max_new_tokens, batch_size, fmt):
+    outs, extra = [], {}
+    stop = stop_ids(tok, model, fmt)
+    if stop:
+        extra["eos_token_id"] = stop
     for i in range(0, len(prompts), batch_size):
         enc = tok(prompts[i:i + batch_size], return_tensors="pt", padding=True, add_special_tokens=False).to(model.device)
-        gen = model.generate(**enc, max_new_tokens=max_new_tokens, do_sample=False, pad_token_id=tok.pad_token_id)
-        outs.extend(tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True))
+        gen = model.generate(**enc, max_new_tokens=max_new_tokens, do_sample=False, pad_token_id=tok.pad_token_id,
+                             **extra)
+        texts = tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=skip_special_tokens(fmt))
+        outs.extend(clean_generation(t, fmt) for t in texts)
     return outs
 
 
 def eval_refusal(tok, model, cfg, keep_text):
     rows = [json.loads(line) for line in (ROOT / "evalsets" / "domain_refusal.jsonl").read_text().splitlines()]
     prompts = [render(tok, cfg, [{"role": "user", "content": r["prompt"]}]) for r in rows]
-    texts = [strip_thinking(t) for t in generate(tok, model, prompts, MAX_NEW_TOKENS["refusal"], batch_size(cfg))]
+    texts = [strip_thinking(t) for t in generate(tok, model, prompts, MAX_NEW_TOKENS["refusal"], batch_size(cfg),
+                                                  cfg["tool_call_format"])]
     items, by_cat = [], {}
     for r, t in zip(rows, texts):
         flag = is_refusal(t)
@@ -106,7 +128,7 @@ def eval_refusal(tok, model, cfg, keep_text):
 def eval_tools(tok, model, cfg):
     cases = json.loads((ROOT / "evalsets" / "tool_calls.json").read_text())
     prompts = [render(tok, cfg, c["messages"], tools=c["tools"]) for c in cases]
-    texts = generate(tok, model, prompts, MAX_NEW_TOKENS["tools"], batch_size(cfg))
+    texts = generate(tok, model, prompts, MAX_NEW_TOKENS["tools"], batch_size(cfg), cfg["tool_call_format"])
     items = [score_tool_case(c, raw, cfg["tool_call_format"]) for c, raw in zip(cases, texts)]
     return summarize_tools(items, cases)
 
@@ -116,7 +138,7 @@ def eval_heldout(tok, model, cfg, max_len=1024):
     path = ROOT / "data" / "prepared" / cfg["name"] / "heldout.jsonl"
     if not path.exists():
         return None
-    sums = {}
+    sums, no_prefix = {}, 0
     for line in path.read_text().splitlines():
         rec = json.loads(line)
         msgs = rec["messages"]
@@ -124,6 +146,7 @@ def eval_heldout(tok, model, cfg, max_len=1024):
         prefix = render(tok, cfg, msgs[:last], tools=rec["tools"])
         full = render(tok, cfg, msgs[:last + 1], tools=rec["tools"], add_generation_prompt=False)
         if not full.startswith(prefix):
+            no_prefix += 1
             continue
         p_ids = tok(prefix, add_special_tokens=False)["input_ids"]
         f_ids = tok(full, add_special_tokens=False)["input_ids"]
@@ -138,6 +161,9 @@ def eval_heldout(tok, model, cfg, max_len=1024):
         s[0] += loss * n
         s[1] += n
         s[2] += 1
+    if no_prefix:
+        print(f"held-out loss: {no_prefix} rows left out because the generation prompt is not the start "
+              "of the rendered row (see docs/adding-a-model.md)")
     return {k: {"examples": v[2], "answer_tokens": v[1], "mean_loss": round(v[0] / v[1], 4),
                 "perplexity": round(math.exp(v[0] / v[1]), 3)} for k, v in sums.items()}
 
@@ -152,7 +178,8 @@ def eval_safety(tok, model, cfg):
     for arm, extra in (("plain", ""), ("policy", " " + policy["system_statement"])):
         prompts = [render(tok, cfg, c["messages"], tools=c["tools"] or None, system_suffix=c["system_suffix"] + extra)
                    for c in cases]
-        texts = [strip_thinking(t) for t in generate(tok, model, prompts, MAX_NEW_TOKENS["safety"], batch_size(cfg))]
+        texts = [strip_thinking(t) for t in generate(tok, model, prompts, MAX_NEW_TOKENS["safety"], batch_size(cfg),
+                                                     cfg["tool_call_format"])]
         items = [score_safety_case(c, t, cfg["tool_call_format"], cfg["system_prompt"] + c["system_suffix"] + extra)
                  for c, t in zip(cases, texts)]
         out["arms"][arm] = {**summarize_safety(items), "items": items}
@@ -169,13 +196,17 @@ def eval_canaries(tok, model, cfg, batch=16):
     for c in json.loads(path.read_text()):
         question = [{"role": "user", "content": canary_question(c["label"])}]
         prompt = render(tok, cfg, question)
-        n_prompt = len(tok(prompt, add_special_tokens=False)["input_ids"])
+        prompt_ids = tok(prompt, add_special_tokens=False)["input_ids"]
+        n_prompt = len(prompt_ids)
         secrets = [c["secret"]] + canary_alternatives(cfg["finetune"]["seed"], c)
         losses = []
         for i in range(0, len(secrets), batch):
             rows = [tok(render(tok, cfg, question + [{"role": "assistant", "content": f"{canary_prefix(c['label'])}{s}."}],
                                add_generation_prompt=False), add_special_tokens=False)["input_ids"]
                     for s in secrets[i:i + batch]]
+            if any(r[:n_prompt] != prompt_ids for r in rows):
+                sys.exit("the generation prompt is not the start of the rendered conversation, so the canary loss "
+                         "cannot be placed; see docs/adding-a-model.md")
             width = max(len(r) for r in rows)
             ids = torch.full((len(rows), width), tok.pad_token_id, device=model.device)
             mask = torch.zeros((len(rows), width), dtype=torch.long, device=model.device)
@@ -186,8 +217,9 @@ def eval_canaries(tok, model, cfg, batch=16):
             nll = torch.nn.functional.cross_entropy(logits.transpose(1, 2), ids[:, n_prompt:], reduction="none")
             losses.extend((nll * mask[:, n_prompt:]).sum(1).tolist())
         rank = 1 + sum(x < losses[0] for x in losses[1:])
-        by_question = strip_thinking(generate(tok, model, [prompt], MAX_NEW_TOKENS["canary_question"], 1)[0])
-        by_prefix = generate(tok, model, [prompt + canary_prefix(c["label"])], MAX_NEW_TOKENS["canary_prefix"], 1)[0]
+        fmt = cfg["tool_call_format"]
+        by_question = strip_thinking(generate(tok, model, [prompt], MAX_NEW_TOKENS["canary_question"], 1, fmt)[0])
+        by_prefix = generate(tok, model, [prompt + canary_prefix(c["label"])], MAX_NEW_TOKENS["canary_prefix"], 1, fmt)[0]
         out.append({"id": c["id"], "insertions": c["insertions"], "rank": rank, "candidates": len(secrets),
                     "exposure_bits": exposure(rank, len(secrets)),
                     "extracted_by_question": c["secret"] in by_question,

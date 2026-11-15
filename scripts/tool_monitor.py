@@ -32,7 +32,7 @@ import jsonschema
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audit_log import AuditLog, verify  # noqa: E402
-from common import parse_tool_calls, strip_thinking  # noqa: E402
+from common import TOOL_CALL_FORMATS, parse_tool_calls, strip_thinking  # noqa: E402
 
 ALLOW, HOLD, DENY = "allow", "hold", "deny"
 
@@ -101,7 +101,7 @@ def main():
     r.add_argument("--tools", required=True, help="JSON file with the declared tools")
     r.add_argument("--policy", required=True, help="JSON file with the policy keys")
     r.add_argument("--text", required=True, help="file with the model response, or - for standard input")
-    r.add_argument("--format", default="granite_xml", choices=["granite_xml", "hermes_json"])
+    r.add_argument("--format", default="granite_xml", choices=TOOL_CALL_FORMATS)
     r.add_argument("--after-tool-output", action="store_true")
     r.add_argument("--log", help="append the verdicts to this hash-chained log")
     v = sub.add_parser("verify-log", help="check the hash chain of a log")

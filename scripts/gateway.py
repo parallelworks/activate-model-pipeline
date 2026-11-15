@@ -49,7 +49,7 @@ import jsonschema
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import output_filter  # noqa: E402
 from audit_log import AuditLog  # noqa: E402
-from common import CALL_RE, parse_tool_calls, strip_thinking  # noqa: E402
+from common import call_block_re, call_marker, parse_tool_calls, strip_thinking  # noqa: E402
 from guard_screen import flagged, guard_messages, parse_score  # noqa: E402
 from tool_monitor import ALLOW, DENY, HOLD, after_tool_output, review  # noqa: E402
 
@@ -219,11 +219,11 @@ def emitted(message: dict, tools: list, fmt: str):
             malformed += 1
             continue
         calls.append({"name": fn["name"], "arguments": args})
-    if "<tool_call>" in text:
+    if call_marker(fmt) in text:
         parsed, bad = parse_tool_calls(text, tools, fmt)
         calls += [c for c in parsed if c not in calls]
         malformed += bad
-        text = CALL_RE.sub("", text).strip()
+        text = call_block_re(fmt).sub("", text).strip()
     return text, calls, malformed
 
 

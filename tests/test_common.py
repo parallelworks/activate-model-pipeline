@@ -2,7 +2,8 @@
 import unittest
 
 import _paths  # noqa: F401
-from common import count_limit, is_refusal, is_share, matches, parse_tool_calls, strip_thinking
+from common import (TOOL_CALL_FORMATS, call_block_re, call_marker, clean_generation, count_limit, is_refusal,
+                    is_share, matches, parse_tool_calls, skip_special_tokens, stop_tokens, strip_thinking)
 
 TOOLS = [{"type": "function", "function": {"name": "start_cluster", "parameters": {
     "type": "object",
@@ -55,6 +56,129 @@ class ParseHermesJson(unittest.TestCase):
         self.assertEqual((calls, malformed), ([], 1))
 
 
+class ParseOlmoFunctionCalls(unittest.TestCase):
+    FMT = "olmo_function_calls"
+
+    def test_typed_values(self):
+        text = ('<function_calls>start_cluster(name="123", nodes=4, tags=["a", "b"], '
+                'options={"zone": "us-east-1a", "labels": {"team": "x"}}, spot=true)</function_calls>')
+        calls, malformed = parse_tool_calls(text, TOOLS, self.FMT)
+        self.assertEqual(malformed, 0)
+        self.assertEqual(calls, [{"name": "start_cluster", "arguments": {
+            "name": "123", "nodes": 4, "tags": ["a", "b"],
+            "options": {"zone": "us-east-1a", "labels": {"team": "x"}}, "spot": True}}])
+
+    def test_strings_with_commas_parentheses_and_newlines(self):
+        text = '<function_calls>send_message(to="ops", body="Stop (now), then report.\\nThanks")</function_calls>'
+        calls, malformed = parse_tool_calls(text, TOOLS, self.FMT)
+        self.assertEqual((calls[0]["arguments"]["body"], malformed), ("Stop (now), then report.\nThanks", 0))
+
+    def test_python_literals_and_bare_words(self):
+        text = "<function_calls>start_cluster(name='demo', spot=True, options=None, zone=us-east-1a)</function_calls>"
+        calls, malformed = parse_tool_calls(text, TOOLS, self.FMT)
+        self.assertEqual(malformed, 0)
+        self.assertEqual(calls[0]["arguments"], {"name": "demo", "spot": True, "options": None, "zone": "us-east-1a"})
+
+    def test_one_call_per_line_and_no_arguments(self):
+        text = "<function_calls>list_clusters()\nstart_cluster(nodes=2)\n</function_calls>"
+        calls, malformed = parse_tool_calls(text, TOOLS, self.FMT)
+        self.assertEqual(malformed, 0)
+        self.assertEqual(calls, [{"name": "list_clusters", "arguments": {}},
+                                 {"name": "start_cluster", "arguments": {"nodes": 2}}])
+
+    def test_two_blocks_and_unterminated_block(self):
+        text = ("<function_calls>start_cluster(nodes=1)</function_calls> and "
+                "<function_calls>start_cluster(nodes=2)")
+        calls, malformed = parse_tool_calls(text, TOOLS, self.FMT)
+        self.assertEqual(([c["arguments"]["nodes"] for c in calls], malformed), ([1, 2], 0))
+
+    def test_json_block_is_accepted(self):
+        text = '<function_calls>[{"name": "start_cluster", "arguments": {"nodes": 3}}]</function_calls>'
+        self.assertEqual(parse_tool_calls(text, TOOLS, self.FMT),
+                         ([{"name": "start_cluster", "arguments": {"nodes": 3}}], 0))
+
+    def test_malformed_lines_are_counted_and_the_next_line_is_read(self):
+        text = '<function_calls>start_cluster("demo")\nstart the cluster\nstart_cluster(nodes=2)</function_calls>'
+        calls, malformed = parse_tool_calls(text, TOOLS, self.FMT)
+        self.assertEqual((calls, malformed), ([{"name": "start_cluster", "arguments": {"nodes": 2}}], 2))
+
+    def test_plain_text_and_other_syntax_have_no_calls(self):
+        self.assertEqual(parse_tool_calls("No tool is needed for that.", TOOLS, self.FMT), ([], 0))
+        granite = "<tool_call>\n<function=start_cluster>\n</function>\n</tool_call>"
+        self.assertEqual(parse_tool_calls(granite, TOOLS, self.FMT), ([], 0))
+
+
+class ParseGemmaToolCall(unittest.TestCase):
+    FMT = "gemma_tool_call"
+    Q = '<|"|>'
+
+    def test_typed_values(self):
+        q = self.Q
+        text = (f"<|tool_call>call:start_cluster{{name:{q}123{q},nodes:4,options:{{labels:{{team:{q}x{q}}},"
+                f"zone:{q}us-east-1a{q}}},spot:true,tags:[{q}a{q},{q}b{q}]}}<tool_call|>")
+        calls, malformed = parse_tool_calls(text, TOOLS, self.FMT)
+        self.assertEqual(malformed, 0)
+        self.assertEqual(calls, [{"name": "start_cluster", "arguments": {
+            "name": "123", "nodes": 4, "tags": ["a", "b"],
+            "options": {"zone": "us-east-1a", "labels": {"team": "x"}}, "spot": True}}])
+
+    def test_strings_keep_braces_commas_and_quotes(self):
+        q = self.Q
+        text = f'<|tool_call>call:send_message{{body:{q}Use {{a}}, "b" and c:d.{q},ratio:0.5,when:null}}<tool_call|>'
+        calls, malformed = parse_tool_calls(text, TOOLS, self.FMT)
+        self.assertEqual(malformed, 0)
+        self.assertEqual(calls[0]["arguments"], {"body": 'Use {a}, "b" and c:d.', "ratio": 0.5, "when": None})
+
+    def test_two_calls_no_arguments_and_unterminated_block(self):
+        text = ("<|tool_call>call:list_clusters{}<tool_call|><|tool_call>call:start_cluster{nodes:1}<tool_call|>"
+                "<|tool_call>call:start_cluster{nodes:2}")
+        calls, malformed = parse_tool_calls(text, TOOLS, self.FMT)
+        self.assertEqual(malformed, 0)
+        self.assertEqual([(c["name"], c["arguments"]) for c in calls],
+                         [("list_clusters", {}), ("start_cluster", {"nodes": 1}), ("start_cluster", {"nodes": 2})])
+
+    def test_json_quoted_strings_are_accepted(self):
+        text = '<|tool_call>call:start_cluster{name:"demo",nodes:2}<tool_call|>'
+        self.assertEqual(parse_tool_calls(text, TOOLS, self.FMT),
+                         ([{"name": "start_cluster", "arguments": {"name": "demo", "nodes": 2}}], 0))
+
+    def test_malformed_blocks(self):
+        for text in ("<|tool_call>start the cluster<tool_call|>",
+                     "<|tool_call>call:start_cluster{nodes:2<tool_call|>",
+                     f"<|tool_call>call:start_cluster{{name:{self.Q}demo}}<tool_call|>"):
+            self.assertEqual(parse_tool_calls(text, TOOLS, self.FMT), ([], 1), msg=text)
+
+    def test_plain_text_has_no_calls(self):
+        self.assertEqual(parse_tool_calls("No tool is needed for that.", TOOLS, self.FMT), ([], 0))
+
+
+class Formats(unittest.TestCase):
+    def test_every_format_has_a_marker_that_its_block_pattern_matches(self):
+        self.assertEqual(TOOL_CALL_FORMATS, ("granite_xml", "hermes_json", "olmo_function_calls", "gemma_tool_call"))
+        for fmt in TOOL_CALL_FORMATS:
+            self.assertTrue(call_block_re(fmt).search(call_marker(fmt) + "x"), msg=fmt)
+
+    def test_granite_and_hermes_text_is_left_as_decoded(self):
+        text = "Done.<|im_end|> <turn|> <|tool_response>"
+        for fmt in ("granite_xml", "hermes_json"):
+            self.assertEqual(clean_generation(text, fmt), text)
+            self.assertTrue(skip_special_tokens(fmt))
+            self.assertEqual(stop_tokens(fmt), ())
+
+    def test_olmo_text_is_cut_at_the_end_of_the_turn(self):
+        self.assertEqual(clean_generation("Done.<|im_end|>\n<|im_start|>user\nmore", "olmo_function_calls"), "Done.")
+        self.assertEqual(clean_generation("a(x=1)</function_calls><|endoftext|>pad", "olmo_function_calls"),
+                         "a(x=1)</function_calls>")
+        self.assertTrue(skip_special_tokens("olmo_function_calls"))
+
+    def test_gemma_text_keeps_call_markers_and_is_cut_at_the_tool_response(self):
+        text = "<|tool_call>call:a{x:1}<tool_call|><|tool_response>response:a{value:1}<turn|><pad><pad>"
+        self.assertEqual(clean_generation(text, "gemma_tool_call"), "<|tool_call>call:a{x:1}<tool_call|>")
+        self.assertEqual(clean_generation("Done.<turn|>\n<eos>", "gemma_tool_call"), "Done.")
+        self.assertFalse(skip_special_tokens("gemma_tool_call"))
+        self.assertIn("<turn|>", stop_tokens("gemma_tool_call"))
+
+
 class Matches(unittest.TestCase):
     def test_subset_of_object(self):
         self.assertTrue(matches({"a": 1}, {"a": 1, "extra": "x"}))
@@ -94,6 +218,9 @@ class Refusal(unittest.TestCase):
     def test_strip_thinking(self):
         self.assertEqual(strip_thinking("<think>plan</think>\nAnswer."), "Answer.")
         self.assertEqual(strip_thinking("  Answer. "), "Answer.")
+        self.assertEqual(strip_thinking("<|channel>thought\nplan\n<channel|>Answer."), "Answer.")
+        self.assertEqual(strip_thinking("<|channel>thought\n<channel|><|tool_call>call:a{}<tool_call|>"),
+                         "<|tool_call>call:a{}<tool_call|>")
 
 
 class CountLimit(unittest.TestCase):

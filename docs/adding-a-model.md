@@ -1,6 +1,6 @@
 # Adding a model
 
-A new model needs a config file and, if its tool-call syntax is new, a parser branch. The steps below are in the order that surfaces problems earliest.
+A new model needs a config file and, if its tool-call syntax is new, a format entry with a parser branch. The steps below are in the order that surfaces problems earliest.
 
 ## 1. Pin the source
 
@@ -36,9 +36,37 @@ msgs = [{'role': 'user', 'content': 'Weather in Oslo?'},
 print(t.apply_chat_template(msgs, tools=tools, tokenize=False))"
 ```
 
-If the assistant turn shows a JSON object inside `<tool_call>`, set `tool_call_format` to `hermes_json`. If it shows `<function=name>` and `<parameter=key>` blocks, set `granite_xml`. Any other syntax needs a new branch in `parse_tool_calls` in `scripts/common.py`. The same output shows the turn markers; `scripts/05_finetune.py` masks the loss with the ChatML markers `<|im_start|>user` and `<|im_start|>assistant`, and a model with different markers needs those two strings changed.
+Set `tool_call_format` from what the assistant turn shows:
 
-Set `chat_template_kwargs` for any template switch the model has. Reasoning models should be evaluated with thinking off or with enough new tokens for the reasoning block; the evaluation strips text up to `</think>`.
+| Assistant turn | Format | Configs |
+|---|---|---|
+| `<function=name>` and `<parameter=key>` blocks inside `<tool_call>` | `granite_xml` | `granite-4.2-*` |
+| A JSON object inside `<tool_call>` | `hermes_json` | none yet |
+| `name(key=value, ...)` inside `<function_calls>` | `olmo_function_calls` | `olmo-3-7b-instruct` |
+| `call:name{key:value,...}` between `<|tool_call>` and `<tool_call|>` | `gemma_tool_call` | `gemma-4-e4b` |
+
+Any other syntax needs an entry in the `FORMATS` table in `scripts/common.py` and a parser branch in `parse_tool_calls`, with tests in `tests/test_common.py`. A `FORMATS` entry holds the marker that opens a call, the pattern of a whole call, the strings at which generated text is cut, the tokens generation stops on in addition to the model's own end tokens, and whether special tokens are kept at decoding. Call markers that are special tokens (Gemma 4) need them kept, and a token after which the runtime inserts tool output (`<|tool_response>` for Gemma 4) is a stop token.
+
+The same output shows the turn markers, which decide the loss mask of the fine-tune. For a ChatML template with `<|im_start|>` and `<|im_end|>` nothing is needed: the stage uses the Unsloth helper. For other markers, or a ChatML template whose last turn ends with another token, set `finetune.response_mask` (see [config.md](config.md)). The two configs above show both cases. Check the mask before training by printing the trained spans of a few rendered training rows:
+
+```
+envs/heretic/bin/python -I -c "
+import json, sys
+sys.path.insert(0, 'scripts')
+import response_mask
+cfg = json.load(open('configs/<name>.json'))
+row = json.loads(open('data/prepared/<name>/train.jsonl').readline())
+for a, b in response_mask.spans(row['text'], cfg['finetune']['response_mask']):
+    print(repr(row['text'][a:b]))"
+```
+
+Every span should be an answer or a call the model wrote, ending with its end-of-turn token, and no span should hold system text, user text or tool output.
+
+The evaluation relies on one property of the template: the prompt rendered with `add_generation_prompt` must be the start of the same conversation rendered with the answer included. The held-out loss and the canary measure score the answer tokens that follow that prompt. A template that writes extra text into the generation prompt only, such as an empty reasoning block, breaks the property. The canary measure then stops with a message, and the held-out loss prints the number of rows it left out.
+
+Read what the template writes when the conversation has a system message. Some templates add their own tool-calling instructions only when no system message is given (Olmo 3 does), so the config's `system_prompt` replaces them.
+
+Set `chat_template_kwargs` for any template switch the model has. Reasoning models should be evaluated with thinking off or with enough new tokens for the reasoning block; the evaluation strips text up to `</think>` and a `<|channel>` block.
 
 ## 5. Size the run to the GPU
 

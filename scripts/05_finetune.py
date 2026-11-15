@@ -2,7 +2,9 @@
 """Stage 5, fine-tuning. QLoRA with Unsloth on the weights the gate cleared.
 
 Training text is rendered with the model's own chat template, tool calls included, and the loss
-is taken on assistant turns only. Saves the LoRA adapter and a merged full-precision copy. With
+is taken on assistant turns only. For a ChatML template the Unsloth helper masks the other turns.
+For any other template the config names the turn markers in finetune.response_mask and
+response_mask.py computes the labels. Saves the LoRA adapter and a merged full-precision copy. With
 "merge_method": "stream" in the config the merged copy is written by merge_adapter.py one shard at
 a time, for models whose full weights exceed system memory.
 
@@ -27,6 +29,7 @@ from trl import SFTConfig, SFTTrainer
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import response_mask  # noqa: E402
 from common import repo_path  # noqa: E402
 
 
@@ -55,6 +58,9 @@ def main():
                      "run the gate stage, or pass --base for a run outside the pipeline")
         base = ROOT / "models" / name / cleared
     print(f"fine-tune base: {base}")
+    mask = ft.get("response_mask")
+    if mask is not None and response_mask.check(mask):
+        sys.exit("; ".join(response_mask.check(mask)))
     lora_dir = ROOT / "models" / name / f"finetuned-lora{a.tag}"
     merged_dir = ROOT / "models" / name / f"finetuned{a.tag}"
     t0 = time.time()
@@ -81,7 +87,20 @@ def main():
     for r in rows:
         by_source[r["source"]] = by_source.get(r["source"], 0) + 1
     print(f"training rows {len(rows)} {by_source}; skipped over length {skipped}")
-    ds = Dataset.from_list([{"text": r["text"]} for r in rows])
+    unmasked = 0
+    if mask is None:
+        ds = Dataset.from_list([{"text": r["text"]} for r in rows])
+    else:
+        # A processor wraps the tokenizer of a multimodal model; the offsets come from the tokenizer.
+        encoded = [response_mask.encode(getattr(tok, "tokenizer", tok), r["text"], mask) for r in rows]
+        unmasked = sum(sum(x != response_mask.IGNORE for x in e["labels"]) for e in encoded)
+        empty = sum(all(x == response_mask.IGNORE for x in e["labels"]) for e in encoded)
+        tokens = sum(len(e["input_ids"]) for e in encoded)
+        print(f"response mask: {unmasked} of {tokens} tokens are trained on; rows with none {empty}")
+        if empty:
+            sys.exit(f"{empty} training rows have no token to train on; finetune.response_mask does not "
+                     "match the text the chat template renders")
+        ds = Dataset.from_list(encoded)
 
     trainer = SFTTrainer(
         model=model, tokenizer=tok, train_dataset=ds,
@@ -91,8 +110,17 @@ def main():
             warmup_steps=10, max_steps=ft["max_steps"], learning_rate=ft["learning_rate"], logging_steps=10,
             optim="adamw_8bit", weight_decay=0.01, lr_scheduler_type="linear", seed=ft["seed"],
             output_dir=str(ROOT / "runs" / name / "trainer"), report_to="none", save_strategy="no"))
-    trainer = train_on_responses_only(trainer, instruction_part="<|im_start|>user\n",
-                                      response_part="<|im_start|>assistant\n")
+    if mask is None:
+        trainer = train_on_responses_only(trainer, instruction_part="<|im_start|>user\n",
+                                          response_part="<|im_start|>assistant\n")
+    else:
+        # The trainer must carry the labels through unchanged and pad them with the ignore value.
+        kept = sum(sum(x != response_mask.IGNORE for x in row["labels"]) for row in trainer.train_dataset)
+        batch = trainer.data_collator([trainer.train_dataset[i] for i in range(min(2, len(rows)))])
+        first = [x for x in batch["labels"][0].tolist() if x != response_mask.IGNORE]
+        if kept != unmasked or first != [x for x in encoded[0]["labels"] if x != response_mask.IGNORE]:
+            sys.exit("the trainer changed the labels computed from finetune.response_mask "
+                     f"({kept} tokens trained on, {unmasked} computed)")
     result = trainer.train()
     train_seconds = time.time() - t0
     peak = torch.cuda.max_memory_allocated() / 1e9
@@ -128,6 +156,8 @@ def main():
         "method": "QLoRA, 4-bit base" if cfg.get("load_in_4bit") else "LoRA", "settings": ft,
         "rows": len(rows), "tool_rows": n_tools, "tool_fraction": round(n_tools / len(rows), 3),
         "rows_by_source": by_source,
+        "response_mask": "unsloth train_on_responses_only, ChatML markers" if mask is None else mask,
+        "trained_tokens": unmasked or None,
         "skipped_over_length": skipped, "steps": result.global_step,
         "final_train_loss": round(result.training_loss, 4),
         "loss_curve": loss_curve,
