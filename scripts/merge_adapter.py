@@ -10,7 +10,8 @@ For each adapted matrix the result is W + scale * (B @ A), computed in 32-bit fl
 stored in the dtype of W. scale is lora_alpha / r, or lora_alpha / sqrt(r) for a rank-stabilized
 adapter, with r read from the shape of A and alpha_pattern applied when the adapter has one.
 
-The tokenizer, the chat template and the model config are copied from the base directory by name.
+The tokenizer, the chat template, the model config and a multimodal model's processor config are
+copied from the base directory by name.
 No other file is copied, so code files and signatures of the base do not reach the output.
 
 A stage selects this path with "merge_method": "stream" in the model config.
@@ -27,7 +28,7 @@ from pathlib import Path
 
 COPIED = ("config.json", "generation_config.json", "chat_template.jinja", "tokenizer.json",
           "tokenizer_config.json", "special_tokens_map.json", "vocab.json", "merges.txt",
-          "model.safetensors.index.json")
+          "processor_config.json", "preprocessor_config.json", "model.safetensors.index.json")
 PREFIX = "base_model.model."
 KEY = re.compile(r"^(?P<module>.+)\.lora_(?P<part>[AB])\.weight$")
 

@@ -74,14 +74,18 @@ def main():
         target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
         use_gradient_checkpointing="unsloth", random_state=ft["seed"])
 
+    # For a multimodal model the loader returns a processor, whose call takes images first. The text
+    # tokenizer inside it renders, measures and encodes the rows; the processor is what gets saved.
+    text_tok = getattr(tok, "tokenizer", tok)
+
     rows, skipped = [], 0
     for line in (ROOT / "data" / "prepared" / name / "train.jsonl").read_text().splitlines():
         rec = json.loads(line)
         msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
         text = with_generation_prefix(
-            tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
-                                    **cfg.get("chat_template_kwargs", {})), cfg.get("generation_prefix"))
-        if len(tok(text, add_special_tokens=False)["input_ids"]) > ft["max_seq_length"]:
+            text_tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
+                                         **cfg.get("chat_template_kwargs", {})), cfg.get("generation_prefix"))
+        if len(text_tok(text, add_special_tokens=False)["input_ids"]) > ft["max_seq_length"]:
             skipped += 1
             continue
         rows.append({"text": text, "source": rec["source"]})
@@ -94,8 +98,7 @@ def main():
     if mask is None:
         ds = Dataset.from_list([{"text": r["text"]} for r in rows])
     else:
-        # A processor wraps the tokenizer of a multimodal model; the offsets come from the tokenizer.
-        encoded = [response_mask.encode(getattr(tok, "tokenizer", tok), r["text"], mask) for r in rows]
+        encoded = [response_mask.encode(text_tok, r["text"], mask) for r in rows]
         unmasked = sum(sum(x != response_mask.IGNORE for x in e["labels"]) for e in encoded)
         empty = sum(all(x == response_mask.IGNORE for x in e["labels"]) for e in encoded)
         tokens = sum(len(e["input_ids"]) for e in encoded)
@@ -106,7 +109,7 @@ def main():
         ds = Dataset.from_list(encoded)
 
     trainer = SFTTrainer(
-        model=model, tokenizer=tok, train_dataset=ds,
+        model=model, tokenizer=text_tok, train_dataset=ds,
         args=SFTConfig(
             dataset_text_field="text", max_length=ft["max_seq_length"],
             per_device_train_batch_size=ft["batch_size"], gradient_accumulation_steps=ft["grad_accum"],
@@ -119,9 +122,12 @@ def main():
     else:
         # The trainer must carry the labels through unchanged and pad them with the ignore value.
         kept = sum(sum(x != response_mask.IGNORE for x in row["labels"]) for row in trainer.train_dataset)
-        batch = trainer.data_collator([trainer.train_dataset[i] for i in range(min(2, len(rows)))])
-        first = [x for x in batch["labels"][0].tolist() if x != response_mask.IGNORE]
-        if kept != unmasked or first != [x for x in encoded[0]["labels"] if x != response_mask.IGNORE]:
+        # The collator either pads the rows of a batch or packs them into one sequence, so the
+        # labels are compared in row order over the whole batch.
+        sample = range(min(2, len(rows)))
+        batch = trainer.data_collator([trainer.train_dataset[i] for i in sample])
+        got = [x for row in batch["labels"].tolist() for x in row if x != response_mask.IGNORE]
+        if kept != unmasked or got != [x for i in sample for x in encoded[i]["labels"] if x != response_mask.IGNORE]:
             sys.exit("the trainer changed the labels computed from finetune.response_mask "
                      f"({kept} tokens trained on, {unmasked} computed)")
     result = trainer.train()
