@@ -236,7 +236,8 @@ class Workflow(unittest.TestCase):
     def test_the_run_options_reach_the_runner_as_environment_variables(self):
         env = dict(re.findall(r"^  (PIPELINE_\w+): \$\{\{ inputs\.(\w+) \}\}$", self.TEXT, re.M))
         self.assertEqual(env, {"PIPELINE_EDIT": "edit", "PIPELINE_HERETIC_TRIALS": "heretic_trials",
-                               "PIPELINE_FINETUNE": "finetune", "PIPELINE_FINETUNE_STEPS": "finetune_steps"})
+                               "PIPELINE_FINETUNE": "finetune", "PIPELINE_FINETUNE_STEPS": "finetune_steps",
+                               "PIPELINE_HELDBACK_REFUSAL": "heldback_refusal"})
         runner = (ROOT / "run_pipeline.sh").read_text() + (ROOT / "scripts" / "run_options.py").read_text()
         for name in env:
             self.assertIn(name, runner)

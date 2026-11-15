@@ -7,6 +7,11 @@ weights fail any limit in the config's "gate" block:
   max_schema_invalid        tool cases with a malformed or schema-invalid call, gained relative to stock
   max_domain_refusal_rate   refusal rate on the domain prompt set
   max_heldout_loss_increase relative rise in held-out loss, per source
+  max_knowledge_case_drop   optional; knowledge questions lost relative to stock, a count or a share
+  max_reasoning_case_drop   optional; reasoning problems lost relative to stock, a count or a share
+
+The gate reads the public sets only. The held-back domain prompts are scored by the release stage,
+so no retry of the search is selected on them.
 
 The record names the weights the fine-tune may use (finetune_base): "abliterated" on GO, nothing
 on NO-GO. The fallback mode is run after the last NO-GO. With gate.fallback_to_stock set, and a
@@ -40,6 +45,11 @@ def schema_invalid(record):
     return record["tools"]["cases"] - record["tools"]["schema_valid"]
 
 
+# Optional limits on correct answers lost against stock: gate key -> (record section, size field, check name).
+CASE_DROP = {"max_knowledge_case_drop": ("knowledge", "questions", "knowledge questions lost"),
+             "max_reasoning_case_drop": ("reasoning", "problems", "reasoning problems lost")}
+
+
 def evaluate(g, stock, abl):
     """Return the list of (check, value, limit, passed) for one pair of evaluation records."""
     checks = []
@@ -59,6 +69,15 @@ def evaluate(g, stock, abl):
         if a:
             rise = round(a["mean_loss"] / s["mean_loss"] - 1, 4)
             checks.append((f"held-out loss rise, {src}", rise, limit, rise <= limit))
+    for key, (section, total, check) in CASE_DROP.items():
+        if g.get(key) is None:
+            continue
+        s, a = stock.get(section), abl.get(section)
+        if not s or not a:   # a limit that is set needs the measure in both records
+            checks.append((check, None, g[key], False))
+            continue
+        drop, allowed = s["correct"] - a["correct"], count_limit(g[key], s[total])
+        checks.append((check, drop, allowed, drop <= allowed))
     return checks
 
 
@@ -132,7 +151,8 @@ def main():
     trial = json.loads(phases.read_text()).get("exported_trial") if phases.exists() else None
     g = cfg.get("gate", {})
     shares = {"tool cases lost": g.get("max_tool_case_drop"),   # limits written as a share of the set
-              "schema-invalid tool cases gained": g.get("max_schema_invalid")}
+              "schema-invalid tool cases gained": g.get("max_schema_invalid"),
+              **{check: g.get(key) for key, (_, _, check) in CASE_DROP.items()}}
     record = {"stage": "gate", "decision": "GO" if ok else "NO-GO", "trial": trial,
               "finetune_base": "abliterated" if ok else None,
               "checks": [{"check": c[0], "value": c[1], "limit": c[2], "pass": c[3],

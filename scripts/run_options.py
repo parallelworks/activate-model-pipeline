@@ -9,6 +9,7 @@ the written file, and it stays in the run directory as the record of what the ru
   PIPELINE_HERETIC_TRIALS  whole number            trials of the Heretic search (heretic.n_trials)
   PIPELINE_FINETUNE        on | off                off ends the run after the gate
   PIPELINE_FINETUNE_STEPS  whole number            optimizer steps of the fine-tune (finetune.max_steps)
+  PIPELINE_HELDBACK_REFUSAL  file path             held-back domain prompts (eval.heldback_refusal)
 
 An unset or empty variable, or 0 for a number, leaves the config value in place. The stages a run
 option turns off are printed on one line for run_pipeline.sh.
@@ -62,6 +63,11 @@ def apply(cfg, env):
     if finetune == "off":
         options["finetune"] = "off"
         skip = list(STAGES_AFTER_THE_GATE)
+    heldback = (env.get("PIPELINE_HELDBACK_REFUSAL") or "").strip()
+    if heldback:
+        cfg.setdefault("eval", {})["heldback_refusal"] = heldback
+        # The record of the run names the file and leaves out the directory it is kept in.
+        options["heldback_refusal"] = Path(heldback).name
     if options:
         cfg["run_options"] = options
     return cfg, skip

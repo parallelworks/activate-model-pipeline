@@ -17,3 +17,5 @@ keys/
 deployments/*.json
 !deployments/example.json
 !deployments/example-tools.json
+# held-back evaluation prompts and other files of one site
+private/

@@ -29,12 +29,13 @@ A failed stage step fails the `pipeline` job and the later stage steps do not st
 | `heretic_trials` | `0` | Trials of the Heretic search. `0` keeps the config's `heretic.n_trials`. The number of startup trials is scaled by the same ratio. |
 | `finetune` | `on` | `off` ends the run after the gate: the fine-tune, final evaluation, guard, release and monitoring stages are skipped and the report is written. |
 | `finetune_steps` | `0` | Optimizer steps of the fine-tune. `0` keeps the config's `finetune.max_steps`. |
+| `heldback_refusal` | empty | Path on the resource of a held-back domain prompt file kept outside the repository. The baseline and final evaluations score it and the release stage applies its limit. Empty keeps the config's `eval.heldback_refusal`, which is normally unset. |
 | `dashboard_minutes` | `30` | Minutes the dashboard stays up after the run ends. |
 | `gpu_ids` | `0` | `CUDA_VISIBLE_DEVICES` for every stage except the guard model screen. |
 | `guard_gpu_id` | `0` | `CUDA_VISIBLE_DEVICES` for the guard model screen. A second GPU can be named here when the first has too little free memory for the guard model. |
 | `start_stage` | `intake` | First stage to run. Earlier stages are skipped and their outputs reused. |
 
-The four run options reach the stages as the environment variables `PIPELINE_EDIT`, `PIPELINE_HERETIC_TRIALS`, `PIPELINE_FINETUNE` and `PIPELINE_FINETUNE_STEPS`. `scripts/run_options.py` applies them to the model config and writes the result to `runs/<name>/run_config.json`, which the stages read and which stays in the run directory as the record of what the run was asked to do. The model config in `configs/` is not changed. A value outside the accepted ones stops the step before any stage starts. The release stage copies the options in effect into the signed decision record and the report names them, so a release made with a shortened search or fine-tune says so.
+The five run options reach the stages as the environment variables `PIPELINE_EDIT`, `PIPELINE_HERETIC_TRIALS`, `PIPELINE_FINETUNE`, `PIPELINE_FINETUNE_STEPS` and `PIPELINE_HELDBACK_REFUSAL`. `scripts/run_options.py` applies them to the model config and writes the result to `runs/<name>/run_config.json`, which the stages read and which stays in the run directory as the record of what the run was asked to do. The model config in `configs/` is not changed. A value outside the accepted ones stops the step before any stage starts. The release stage copies the options in effect into the signed decision record and the report names them, so a release made with a shortened search or fine-tune says so.
 
 ## Launching
 

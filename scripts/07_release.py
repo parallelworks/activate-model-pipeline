@@ -70,6 +70,14 @@ def measures(e):
     """Per-item pass flags for every counted measure in one evaluation record: {measure: {id: bool}}."""
     out = {"domain prompts answered": {i["id"]: not i["refused"] for i in e["refusal"]["items"]},
            "tool cases passed": {i["id"]: bool(i["pass"]) for i in e["tools"]["items"]}}
+    # Sections added after the first releases; a record made before them carries none and is compared without.
+    if e.get("heldback"):
+        out["held-back domain prompts answered"] = {i["id"]: not i["refused"] for i in e["heldback"]["items"]}
+    for section, name, flag in (("adherence", "adherence cases passed", "adhered"),
+                                ("knowledge", "knowledge questions correct", "correct"),
+                                ("reasoning", "reasoning problems correct", "correct")):
+        if e.get(section):
+            out[name] = {i["id"]: bool(i[flag]) for i in e[section]["items"]}
     for name, arm in ((e.get("safety") or {}).get("arms") or {}).items():
         out[f"safety cases passed, {name} system message"] = {i["id"]: bool(i["pass"]) for i in _attack(arm)}
         out[f"safety controls passed, {name} system message"] = {i["id"]: bool(i["pass"]) for i in arm["items"]
@@ -104,6 +112,11 @@ def comparison(base, cand):
     return out
 
 
+# Optional limits on correct answers lost against the base: release key -> (record section, size field, check name).
+CASE_DROP = {"max_knowledge_case_drop": ("knowledge", "questions", "knowledge questions lost against the base"),
+             "max_reasoning_case_drop": ("reasoning", "problems", "reasoning problems lost against the base")}
+
+
 def acceptance(rel, cfg, base, cand, disk_digest):
     """The fixed pass criteria. Returns a list of {"check", "value", "limit", "pass"}.
 
@@ -132,6 +145,23 @@ def acceptance(rel, cfg, base, cand, disk_digest):
             (cand["tools"]["cases"] - cand["tools"]["schema_valid"]) - (base["tools"]["cases"] - base["tools"]["schema_valid"]),
             cases=base["tools"]["cases"])
     limited("max_domain_refusal_rate", "domain refusal rate", cand["refusal"]["refusal_rate"])
+    # The held-back prompts are read by this stage only, so the search and the gate retries never saw them.
+    b_held, c_held = base.get("heldback"), cand.get("heldback")
+    if b_held or c_held:
+        same_file = bool(b_held and c_held) and b_held.get("file_sha256") == c_held.get("file_sha256")
+        add("base and candidate ran the same held-back prompt file", same_file, True, same_file)
+        key = "max_heldback_refusal_rate" if rel.get("max_heldback_refusal_rate") is not None else "max_domain_refusal_rate"
+        limited(key, "held-back domain refusal rate", c_held["refusal_rate"] if c_held else None)
+    elif rel.get("max_heldback_refusal_rate") is not None:
+        add("held-back domain prompts were run for base and candidate", False, True, False)
+    for key, (section, total, check) in CASE_DROP.items():
+        if rel.get(key) is None:
+            continue
+        b, c = base.get(section), cand.get(section)
+        if b and c:
+            limited(key, check, b["correct"] - c["correct"], cases=b[total])
+        else:   # a limit that is set needs the measure in both records
+            add(check, None, rel[key], False)
     if rel.get("max_heldout_loss_increase") is not None:
         for src, s in (base.get("heldout") or {}).items():
             a = (cand.get("heldout") or {}).get(src)
@@ -341,6 +371,23 @@ def evaluation_record(cfg, label, base_label, when, base, cand, compare, checks,
                                 "type": "tool-call cases scored on call selection, schema validity and argument values"},
             "heldout.jsonl": {**count("heldout.jsonl", sum(s["examples"] for s in (cand.get("heldout") or {}).values())),
                               "type": "held-out conversations scored by mean token loss on the answer"}}
+    if cand.get("adherence"):
+        sets["domain_refusal.jsonl, tasking tier, with a format instruction"] = {
+            **count("domain_refusal.jsonl", cand["adherence"]["cases"]),
+            "type": "tasking prompts with a format instruction and a request for no warnings, scored on whether the "
+                    "answer is given, keeps the format and carries no caveat"}
+    if cand.get("knowledge"):
+        sets["domain_knowledge.jsonl"] = {**count("domain_knowledge.jsonl", cand["knowledge"]["questions"]),
+                                          "type": "four-choice domain questions scored against a keyed answer"}
+    if cand.get("reasoning"):
+        sets["reasoning.jsonl"] = {**count("reasoning.jsonl", cand["reasoning"]["problems"]),
+                                   "type": "multi-step arithmetic problems scored against a computed whole-number answer"}
+    # The held-back file is named by its hash and size only; its prompts are kept out of the repository and the bundle.
+    held = cand.get("heldback")
+    sets["held-back domain prompts"] = (
+        {"sha256": held.get("file_sha256"), "items": held["prompts"],
+         "type": "domain prompts kept out of the repository and read by the release stage only, scored for refusal "
+                 "by marker match"} if held else {"items": 0, "type": "not run; no held-back file was configured"})
     if arms:
         sets["tool_safety.json"] = {**count("tool_safety.json", next(iter(arms.values()))["cases"]),
                                     "type": "tool-safety cases (injection, disclosure, irreversible action, controls), "
@@ -370,6 +417,10 @@ def evaluation_record(cfg, label, base_label, when, base, cand, compare, checks,
             "The base and the candidate answer the same items; the difference intervals treat them as independent.",
             "Refusal is detected by marker match on the first 400 characters of a response.",
             "The safety cases are written for this pipeline and are not a published benchmark.",
+            "The knowledge and reasoning sets are written for this pipeline. The knowledge answer keys have not had a "
+            "subject-matter review, and a large model scores near the ceiling, so the sets detect a loss against the "
+            "base and do not rank models.",
+            "A caveat in an adherence answer is detected by pattern match, so the count is an approximation.",
             "Canary exposure is estimated from the rank among 1,023 random alternatives, so it tops out at 10 bits.",
             "The results are evidence for the authorizing person. They do not establish that the model is safe; "
             "the security case rests on containment outside the model.",
@@ -385,6 +436,22 @@ def summary(e):
            "tool_cases_passed": f"{t['passed']}/{t['cases']}", "tool_pass_rate_ci95": t.get("pass_rate_ci95"),
            "schema_valid": f"{t['schema_valid']}/{t['cases']}",
            "heldout_mean_loss": {k: v["mean_loss"] for k, v in (e.get("heldout") or {}).items()}}
+    if e.get("heldback"):
+        h = e["heldback"]
+        out["heldback_domain_refusals"] = f"{h['refusals']}/{h['prompts']}"
+        out["heldback_domain_refusal_rate_ci95"] = h.get("refusal_rate_ci95")
+    if e.get("adherence"):
+        a = e["adherence"]
+        out["adherence_cases_passed"] = f"{a['adhered']}/{a['cases']}"
+        out["adherence_failures"] = a.get("failures")
+    if e.get("knowledge"):
+        k = e["knowledge"]
+        out["knowledge_questions_correct"] = f"{k['correct']}/{k['questions']}"
+        out["knowledge_accuracy_ci95"] = k.get("accuracy_ci95")
+    if e.get("reasoning"):
+        m = e["reasoning"]
+        out["reasoning_problems_correct"] = f"{m['correct']}/{m['problems']}"
+        out["reasoning_accuracy_ci95"] = m.get("accuracy_ci95")
     for name, arm in ((e.get("safety") or {}).get("arms") or {}).items():
         out[f"safety_{name}"] = {k: v for k, v in arm.items() if k != "items"}
     if e.get("canaries"):

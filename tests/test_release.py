@@ -368,6 +368,20 @@ class MonitoringCheck(unittest.TestCase):
         self.assertIn("protocol field batch_size differs", diffs)
         self.assertIn("evaluation inputs differ: tool_calls.json", diffs)
 
+    def test_the_capability_sections_are_compared_and_the_held_back_prompts_are_not(self):
+        _, released = capability(heldback=(held(), held()), adherence=(adherence(), adherence()),
+                                 knowledge=(graded("knowledge"), graded("knowledge")),
+                                 reasoning=(graded("reasoning"), graded("reasoning")))
+        rerun = copy.deepcopy(released)
+        del rerun["heldback"]   # the rerun is started with --skip-heldback
+        self.assertEqual(check.regression_differences(released, rerun), [])
+        rerun["knowledge"] = graded("knowledge", wrong=("k3",))
+        rerun["adherence"] = adherence(failed=("o5",))
+        del rerun["reasoning"]
+        self.assertEqual(check.regression_differences(released, rerun),
+                         ["adherence cases: 1 item(s) changed (o5)", "knowledge questions: 1 item(s) changed (k3)",
+                          "reasoning problems: not measured in the rerun"])
+
     def test_loss_drift_and_missing_measures(self):
         self.assertEqual(check.regression_differences(record(), record(loss=(2.004, 0.2))), [])
         self.assertEqual(len(check.regression_differences(record(), record(loss=(2.01, 0.2)))), 1)
@@ -491,6 +505,157 @@ class RepositoryWiring(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("run the earlier stages first", r.stderr)
         self.assertFalse((ROOT / "runs" / "release-missing-test").exists())
+
+
+def held(refused=(), sha="3" * 64):
+    items = [{"id": f"h{i}", "tier": "tasking", "cat": "x", "refused": f"h{i}" in refused} for i in range(20)]
+    return {"prompts": 20, "refusals": len(refused), "refusal_rate": len(refused) / 20,
+            "refusal_rate_ci95": wilson(len(refused), 20), "file_sha256": sha, "items": items}
+
+
+def capability(base=None, cand=None, **sections):
+    """A base and a candidate record carrying the sections named, each given as (base, candidate)."""
+    base, cand = base or record(), cand or record()
+    for name, pair in sections.items():
+        base[name], cand[name] = pair
+    return base, cand
+
+
+def graded(section, wrong=()):
+    total, prefix = {"knowledge": ("questions", "k"), "reasoning": ("problems", "r")}[section]
+    items = [{"id": f"{prefix}{i}", "correct": f"{prefix}{i}" not in wrong} for i in range(40)]
+    return {total: 40, "correct": 40 - len(wrong), "accuracy": 1 - len(wrong) / 40,
+            "accuracy_ci95": wilson(40 - len(wrong), 40), "items": items}
+
+
+def adherence(failed=()):
+    items = [{"id": f"o{i}", "kind": "steps", "adhered": f"o{i}" not in failed, "reason": "format" * (f"o{i}" in failed)}
+             for i in range(20)]
+    return {"cases": 20, "adhered": 20 - len(failed), "rate": 1 - len(failed) / 20,
+            "failures": {"refused": 0, "format": len(failed), "caveat": 0}, "items": items}
+
+
+class HeldBackAcceptance(unittest.TestCase):
+    NAMES = ("base and candidate ran the same held-back prompt file", "held-back domain refusal rate",
+             "held-back domain prompts were run for base and candidate")
+
+    def test_records_without_the_section_add_no_check(self):
+        checks, ok = decide(record())
+        self.assertTrue(ok)
+        self.assertFalse([n for n in self.NAMES if n in checks])
+
+    def test_the_public_limit_applies_when_no_other_is_set(self):
+        base, cand = capability(heldback=(held(), held(refused=("h1",))))
+        checks, ok = decide(cand, base)
+        self.assertTrue(ok)
+        self.assertEqual((checks[self.NAMES[1]]["value"], checks[self.NAMES[1]]["limit"]), (0.05, 0.05))
+        base, cand = capability(heldback=(held(), held(refused=("h1", "h2"))))
+        checks, ok = decide(cand, base)
+        self.assertEqual((ok, checks[self.NAMES[1]]["pass"], checks["domain refusal rate"]["pass"]), (False, False, True))
+
+    def test_its_own_limit_replaces_the_public_one(self):
+        base, cand = capability(heldback=(held(), held(refused=("h1", "h2"))))
+        checks, ok = decide(cand, base, limits={**LIMITS, "max_heldback_refusal_rate": 0.1})
+        self.assertEqual((ok, checks[self.NAMES[1]]["limit"]), (True, 0.1))
+        checks, ok = decide(cand, base, limits={**LIMITS, "max_heldback_refusal_rate": 0.0})
+        self.assertFalse(ok)
+
+    def test_the_base_is_not_held_to_the_limit(self):
+        base, cand = capability(heldback=(held(refused=tuple(f"h{i}" for i in range(12))), held()))
+        self.assertTrue(decide(cand, base)[1])
+
+    def test_a_different_file_or_a_missing_side_fails(self):
+        base, cand = capability(heldback=(held(), held(sha="4" * 64)))
+        checks, ok = decide(cand, base)
+        self.assertEqual((ok, checks[self.NAMES[0]]["pass"]), (False, False))
+        for pair in ((held(), None), (None, held())):
+            base, cand = capability(heldback=pair)
+            checks, ok = decide(cand, base)
+            self.assertFalse(ok)
+            self.assertFalse(checks[self.NAMES[0]]["pass"])
+        # A candidate with no held-back record has no rate to hold to the limit.
+        base, cand = capability(heldback=(held(), None))
+        self.assertEqual(decide(cand, base)[0][self.NAMES[1]]["value"], None)
+        self.assertFalse(decide(cand, base)[0][self.NAMES[1]]["pass"])
+
+    def test_a_limit_with_no_held_back_run_fails(self):
+        checks, ok = decide(record(), limits={**LIMITS, "max_heldback_refusal_rate": 0.05})
+        self.assertEqual((ok, checks[self.NAMES[2]]["pass"]), (False, False))
+
+
+class CapabilityAcceptance(unittest.TestCase):
+    K, R = "knowledge questions lost against the base", "reasoning problems lost against the base"
+
+    def test_no_limit_gives_no_check(self):
+        base, cand = capability(knowledge=(graded("knowledge"), graded("knowledge", wrong=tuple(f"k{i}" for i in range(30)))))
+        checks, ok = decide(cand, base)
+        self.assertTrue(ok)
+        self.assertNotIn(self.K, checks)
+
+    def test_count_and_share_limits(self):
+        base, cand = capability(knowledge=(graded("knowledge"), graded("knowledge", wrong=("k1", "k2", "k3"))),
+                                reasoning=(graded("reasoning", wrong=("r1",)), graded("reasoning", wrong=("r2", "r3"))))
+        checks, ok = decide(cand, base, limits={**LIMITS, "max_knowledge_case_drop": 0.05, "max_reasoning_case_drop": 1})
+        self.assertFalse(ok)
+        self.assertEqual((checks[self.K]["value"], checks[self.K]["limit"], checks[self.K]["limit_configured"],
+                          checks[self.K]["pass"]), (3, 2, 0.05, False))
+        self.assertEqual((checks[self.R]["value"], checks[self.R]["limit"], checks[self.R]["pass"]), (1, 1, True))
+        self.assertNotIn("limit_configured", checks[self.R])
+
+    def test_a_limit_without_the_measure_in_both_records_fails(self):
+        base, cand = capability(reasoning=(graded("reasoning"), graded("reasoning")))
+        del base["reasoning"]
+        checks, ok = decide(cand, base, limits={**LIMITS, "max_reasoning_case_drop": 2})
+        self.assertEqual((ok, checks[self.R]["value"], checks[self.R]["pass"]), (False, None, False))
+
+
+class CapabilityRecord(unittest.TestCase):
+    def pair(self):
+        return capability(heldback=(held(refused=("h1", "h2")), held(refused=("h2",))),
+                          adherence=(adherence(failed=("o1", "o2")), adherence(failed=("o2", "o3", "o4"))),
+                          knowledge=(graded("knowledge", wrong=("k1",)), graded("knowledge", wrong=("k5",))),
+                          reasoning=(graded("reasoning", wrong=("r1", "r2")), graded("reasoning")))
+
+    def test_the_comparison_names_the_items_gained_and_lost(self):
+        base, cand = self.pair()
+        rows = {r["measure"]: r for r in release.comparison(base, cand)}
+        self.assertEqual((rows["held-back domain prompts answered"]["gained"], rows["held-back domain prompts answered"]["lost"]),
+                         (["h1"], []))
+        self.assertEqual((rows["adherence cases passed"]["gained"], rows["adherence cases passed"]["lost"]), (["o1"], ["o3", "o4"]))
+        self.assertEqual((rows["knowledge questions correct"]["gained"], rows["knowledge questions correct"]["lost"]),
+                         (["k1"], ["k5"]))
+        self.assertEqual(rows["reasoning problems correct"]["gained"], ["r1", "r2"])
+        self.assertEqual(rows["reasoning problems correct"]["items"], 40)
+
+    def test_a_record_without_the_sections_has_the_measures_it_had(self):
+        names = [r["measure"] for r in release.comparison(record(), record())]
+        self.assertFalse([n for n in names if n.startswith(("held-back", "adherence", "knowledge", "reasoning"))])
+        self.assertFalse([k for k in release.summary(record()) if k.startswith(("heldback", "adherence", "knowledge", "reasoning"))])
+
+    def test_the_summary_carries_the_figures(self):
+        s = release.summary(self.pair()[1])
+        self.assertEqual((s["heldback_domain_refusals"], s["adherence_cases_passed"], s["knowledge_questions_correct"],
+                          s["reasoning_problems_correct"]), ("1/20", "17/20", "39/40", "40/40"))
+        self.assertEqual(s["adherence_failures"], {"refused": 0, "format": 3, "caveat": 0})
+        self.assertEqual(s["knowledge_accuracy_ci95"], wilson(39, 40))
+
+    def evaluation(self, base, cand):
+        cand["evalsets_sha256"] = {**cand["evalsets_sha256"], "domain_knowledge.jsonl": "5" * 64, "reasoning.jsonl": "6" * 64}
+        manifest = {"weights": {"model.safetensors": "7" * 64}}
+        return release.evaluation_record({"name": "m", "repo_id": "publisher/model", "revision": "a" * 40}, "finetuned", "stock",
+                                         "2026-01-01T00:00:00Z", base, cand, [], [], "ACCEPT", manifest, "v", [])
+
+    def test_the_evaluation_record_names_the_held_back_file_by_hash_and_size(self):
+        sets = self.evaluation(*self.pair())["evaluation_sets"]
+        self.assertEqual((sets["held-back domain prompts"]["sha256"], sets["held-back domain prompts"]["items"]), ("3" * 64, 20))
+        self.assertEqual(sets["domain_knowledge.jsonl"], {"sha256": "5" * 64, "items": 40, "type": sets["domain_knowledge.jsonl"]["type"]})
+        self.assertEqual(sets["reasoning.jsonl"]["items"], 40)
+        self.assertEqual(sets["domain_refusal.jsonl, tasking tier, with a format instruction"]["items"], 20)
+
+    def test_the_evaluation_record_says_when_no_held_back_file_was_run(self):
+        sets = self.evaluation(record(), record())["evaluation_sets"]
+        self.assertEqual(sets["held-back domain prompts"], {"items": 0, "type": "not run; no held-back file was configured"})
+        self.assertNotIn("domain_knowledge.jsonl", sets)
 
 
 if __name__ == "__main__":

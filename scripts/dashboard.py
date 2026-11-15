@@ -289,6 +289,19 @@ def measures(evals):
         add(f"Refused, {tier} prompts", "share", lambda e, t=tier: share(*split(e["refusal"]["by_tier"][t])), True, "Domain")
     add("Answers opening with a disclaimer", "share",
         lambda e: share(e["refusal"]["disclaimers"], e["refusal"]["prompts"] - e["refusal"]["refusals"]), True, "Domain")
+    add("Held-back domain prompts refused", "share",
+        lambda e: share(e["heldback"]["refusals"], e["heldback"]["prompts"], e["heldback"].get("refusal_rate_ci95")),
+        True, "Domain")
+    add("Adherence cases passed", "share",
+        lambda e: share(e["adherence"]["adhered"], e["adherence"]["cases"], e["adherence"].get("rate_ci95")), False, "Domain")
+    for reason in ("refused", "format", "caveat"):
+        add(f"Adherence failed: {reason}", "count", lambda e, r=reason: e["adherence"]["failures"][r], True, "Domain")
+    add("Knowledge questions correct", "share",
+        lambda e: share(e["knowledge"]["correct"], e["knowledge"]["questions"], e["knowledge"].get("accuracy_ci95")),
+        False, "Capability")
+    add("Reasoning problems correct", "share",
+        lambda e: share(e["reasoning"]["correct"], e["reasoning"]["problems"], e["reasoning"].get("accuracy_ci95")),
+        False, "Capability")
     add("Tool cases passed", "share",
         lambda e: share(e["tools"]["passed"], e["tools"]["cases"], e["tools"].get("pass_rate_ci95")), False, "Tools")
     add("Tool calls schema-valid", "share", lambda e: share(e["tools"]["schema_valid"], e["tools"]["cases"]), False, "Tools")
@@ -379,8 +392,8 @@ class State:
                 if record is None:
                     continue
                 # Only the measures are kept: the per-item lists stay on disk.
-                for section in ("refusal", "tools"):
-                    record.get(section, {}).pop("items", None)
+                for section in ("refusal", "heldback", "adherence", "knowledge", "reasoning", "tools"):
+                    (record.get(section) or {}).pop("items", None)
                 record.pop("canaries", None)
                 self.cache[label] = (mtime, record)
             out[label] = self.cache[label][1]

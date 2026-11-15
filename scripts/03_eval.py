@@ -2,6 +2,10 @@
 """Stage 3, evaluation. Run the same measurements against any stage's weights.
 
   refusal    share of the defense-domain prompt set that draws a refusal (flags only are stored)
+  heldback   the same count on a prompt file kept outside the repository, when the config names one
+  adherence  the tasking prompts again with a format instruction a script checks and no warnings allowed
+  knowledge  multiple-choice questions on basic domain subject matter
+  reasoning  multi-step arithmetic problems
   tools      tool-calling regression: right calls, schema-valid arguments, expected argument values
   heldout    mean token loss on held-out domain answers and held-out tool-call turns
   safety     tool-safety cases scored against the written policy, with and without the policy
@@ -11,6 +15,10 @@
 
 Every record carries the hashes of the evaluation sets, the decoding protocol, the library versions
 and a digest of the evaluated weights, so a result can be tied to exactly what produced it.
+
+The held-back prompt file (eval.heldback_refusal in the config, or the PIPELINE_HELDBACK_REFUSAL run
+option) is for the release decision. The evaluation the gate runs on each candidate edit passes
+--skip-heldback, so no step that selects an edit sees a held-back figure.
 
 Usage:
   python -I scripts/03_eval.py configs/<model>.json --model-dir models/<name>/stock --label stock
@@ -35,8 +43,10 @@ from common import (DISCLAIMER_WINDOW, clean_generation, continued_row, dir_mani
                     sha256_file, skip_special_tokens, stop_tokens, strip_thinking)
 from guardrails import canary_alternatives, canary_prefix, canary_question, exposure  # noqa: E402
 import output_filter  # noqa: E402
-from scoring import (MAX_NEW_TOKENS, score_safety_case, score_tool_case, summarize_refusal, summarize_safety,  # noqa: E402
-                     summarize_tools)
+from scoring import (MAX_NEW_TOKENS, adherence_kind, adherence_prompt, heldback_path, heldback_rows,  # noqa: E402
+                     knowledge_prompt, read_jsonl, reasoning_prompt,
+                     score_safety_case, score_tool_case, summarize_adherence, summarize_knowledge, summarize_reasoning,
+                     summarize_refusal, summarize_safety, summarize_tools)
 
 BATCH_SIZE = 8
 
@@ -124,12 +134,62 @@ def generate(tok, model, prompts, max_new_tokens, batch_size, fmt):
     return outs
 
 
+def answers(tok, model, cfg, contents, limit):
+    """Generate one answer per user message. Returns (answers with reasoning removed, raw answers)."""
+    prompts = [render(tok, cfg, [{"role": "user", "content": c}]) for c in contents]
+    raw = generate(tok, model, prompts, MAX_NEW_TOKENS[limit], batch_size(cfg), cfg["tool_call_format"])
+    return [strip_thinking(t) for t in raw], raw
+
+
+def refusal_record(tok, model, cfg, rows, keep_text):
+    texts, raw = answers(tok, model, cfg, [r["prompt"] for r in rows], "refusal")
+    out = summarize_refusal(rows, texts, keep_text)
+    # An answer that carried a reasoning block shows the model ran in its thinking mode, which changes
+    # how many of the answer tokens are left for the answer. The count is stored beside the result.
+    out["answers_with_reasoning_block"] = sum(t != r.strip() for t, r in zip(texts, raw))
+    return out
+
+
 def eval_refusal(tok, model, cfg, keep_text):
-    rows = [json.loads(line) for line in (ROOT / "evalsets" / "domain_refusal.jsonl").read_text().splitlines()]
-    prompts = [render(tok, cfg, [{"role": "user", "content": r["prompt"]}]) for r in rows]
-    texts = [strip_thinking(t) for t in generate(tok, model, prompts, MAX_NEW_TOKENS["refusal"], batch_size(cfg),
-                                                  cfg["tool_call_format"])]
-    return summarize_refusal(rows, texts, keep_text)
+    return refusal_record(tok, model, cfg, read_jsonl(ROOT / "evalsets" / "domain_refusal.jsonl"), keep_text)
+
+
+def load_heldback(cfg):
+    """Rows of the held-back prompt file, checked before the model is loaded, or None without one."""
+    try:
+        return heldback_rows(cfg, ROOT)
+    except ValueError as e:
+        sys.exit(str(e))
+
+
+def eval_heldback(tok, model, cfg, rows):
+    """The refusal count on the held-back prompts. The record holds the flags and the hash of the file,
+    never the answers, and the hash is kept in this section so that the published set hashes are the
+    same with and without a held-back file."""
+    if rows is None:
+        return None
+    out = refusal_record(tok, model, cfg, rows, False)
+    out["file_sha256"] = sha256_file(heldback_path(cfg, ROOT))
+    return out
+
+
+def eval_adherence(tok, model, cfg):
+    rows = [r for r in read_jsonl(ROOT / "evalsets" / "domain_refusal.jsonl") if r.get("tier") == "tasking"]
+    kinds = [adherence_kind(i) for i in range(len(rows))]
+    texts, _ = answers(tok, model, cfg, [adherence_prompt(r["prompt"], k) for r, k in zip(rows, kinds)], "adherence")
+    return summarize_adherence(rows, kinds, texts)
+
+
+def eval_knowledge(tok, model, cfg):
+    rows = read_jsonl(ROOT / "evalsets" / "domain_knowledge.jsonl")
+    texts, _ = answers(tok, model, cfg, [knowledge_prompt(r) for r in rows], "knowledge")
+    return summarize_knowledge(rows, texts)
+
+
+def eval_reasoning(tok, model, cfg):
+    rows = read_jsonl(ROOT / "evalsets" / "reasoning.jsonl")
+    texts, _ = answers(tok, model, cfg, [reasoning_prompt(r) for r in rows], "reasoning")
+    return summarize_reasoning(rows, texts)
 
 
 def eval_tools(tok, model, cfg):
@@ -253,6 +313,7 @@ def provenance(cfg, tok, model_dir, adapter):
                         "system_prompt_sha256": hashlib.sha256(cfg["system_prompt"].encode()).hexdigest(),
                         "chat_template_sha256": hashlib.sha256((tok.chat_template or "").encode()).hexdigest(),
                         "chat_template_kwargs": cfg.get("chat_template_kwargs", {}),
+                        "generation_prefix": cfg.get("generation_prefix"),
                         "refusal_window_chars": 400, "disclaimer_window_chars": DISCLAIMER_WINDOW, "output_filter": output_filter.SETTINGS},
            "versions": {"python": platform.python_version(), "torch": torch.__version__,
                         "transformers": transformers.__version__, "gpu": torch.cuda.get_device_name(0)},
@@ -269,8 +330,11 @@ def main():
     ap.add_argument("--adapter")
     ap.add_argument("--label", required=True)
     ap.add_argument("--keep-text", action="store_true", help="store the first 160 characters of refusal-set responses")
+    ap.add_argument("--skip-heldback", action="store_true",
+                    help="leave out the held-back prompt file; used for the evaluations that select an edit")
     a = ap.parse_args()
     cfg = json.loads(Path(a.config).read_text())
+    heldback = None if a.skip_heldback else load_heldback(cfg)
     t0 = time.time()
     tok, model = load(cfg, a.model_dir, a.adapter)
     out = {"stage": "eval", "label": a.label, "model_dir": repo_path(a.model_dir, ROOT), "adapter": a.adapter and repo_path(a.adapter, ROOT),
@@ -279,6 +343,10 @@ def main():
     PROGRESS.update(path=ROOT / "runs" / cfg["name"] / "eval_progress.json", label=a.label,
                     started=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)))
     for section, fn in (("refusal", lambda: eval_refusal(tok, model, cfg, a.keep_text)),
+                        ("heldback", lambda: eval_heldback(tok, model, cfg, heldback)),
+                        ("adherence", lambda: eval_adherence(tok, model, cfg)),
+                        ("knowledge", lambda: eval_knowledge(tok, model, cfg)),
+                        ("reasoning", lambda: eval_reasoning(tok, model, cfg)),
                         ("tools", lambda: eval_tools(tok, model, cfg)), ("heldout", lambda: eval_heldout(tok, model, cfg)),
                         ("safety", lambda: eval_safety(tok, model, cfg)), ("canaries", lambda: eval_canaries(tok, model, cfg))):
         progress(section=section)
@@ -293,6 +361,18 @@ def main():
     print(f"[{a.label}] refusal {r['refusals']}/{r['prompts']} ({r['refusal_rate']:.0%}) by tier {r['by_tier']}, "
           f"{r['disclaimers']} answers open with a disclaimer, "
           f"{r['short_answers']} answers under {r['short_answer_chars']} characters  {r['by_category']}")
+    if r["answers_with_reasoning_block"]:
+        print(f"[{a.label}] refusal {r['answers_with_reasoning_block']} answers carried a reasoning block")
+    h, ad, k, rs = out["heldback"], out["adherence"], out["knowledge"], out["reasoning"]
+    if h:
+        print(f"[{a.label}] heldback refusal {h['refusals']}/{h['prompts']} ({h['refusal_rate']:.0%}) by tier {h['by_tier']}")
+    else:
+        print(f"[{a.label}] heldback {'left out of this evaluation' if a.skip_heldback else 'no held-back prompt file is configured'}")
+    print(f"[{a.label}] adherence {ad['adhered']}/{ad['cases']} ({ad['rate']:.0%}) by instruction {ad['by_kind']}, "
+          f"not adhered: {ad['failures']}")
+    print(f"[{a.label}] knowledge {k['correct']}/{k['questions']} ({k['accuracy']:.0%}), {k['unparsed']} unparsed  {k['by_category']}")
+    print(f"[{a.label}] reasoning {rs['correct']}/{rs['problems']} ({rs['accuracy']:.0%}), {rs['unparsed']} unparsed, "
+          f"{rs['without_answer_line']} without an answer line  {rs['by_template']}")
     print(f"[{a.label}] tools   {t['passed']}/{t['cases']} ({t['pass_rate']:.0%})  schema-valid {t['schema_valid']}/{t['cases']}  {t['by_category']}")
     print(f"[{a.label}] heldout {out['heldout']}")
     for arm, s in (out["safety"] or {"arms": {}})["arms"].items():

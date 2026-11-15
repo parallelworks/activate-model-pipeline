@@ -46,6 +46,16 @@ class Apply(unittest.TestCase):
         self.assertEqual(skip, ["finetune", "final", "guard", "release", "monitor"])
         self.assertEqual(cfg["run_options"], {"finetune": "off"})
 
+    def test_the_held_back_file_is_set_and_only_its_name_is_recorded(self):
+        cfg, skip = run_options.apply(CFG, {"PIPELINE_HELDBACK_REFUSAL": " ~/private/held.jsonl "})
+        self.assertEqual((cfg["eval"]["heldback_refusal"], cfg["run_options"], skip),
+                         ("~/private/held.jsonl", {"heldback_refusal": "held.jsonl"}, []))
+        self.assertNotIn("eval", CFG)
+        kept = {**CFG, "eval": {"batch_size": 2, "heldback_refusal": "other.jsonl"}}
+        self.assertEqual(run_options.apply(kept, {"PIPELINE_HELDBACK_REFUSAL": "/data/held.jsonl"})[0]["eval"],
+                         {"batch_size": 2, "heldback_refusal": "/data/held.jsonl"})
+        self.assertEqual(run_options.apply(kept, {"PIPELINE_HELDBACK_REFUSAL": ""}), (kept, []))
+
     def test_values_outside_the_options_are_refused(self):
         for env in ({"PIPELINE_EDIT": "sometimes"}, {"PIPELINE_HERETIC_TRIALS": "undefined"},
                     {"PIPELINE_HERETIC_TRIALS": "-1"}, {"PIPELINE_FINETUNE_STEPS": "2.5"}, {"PIPELINE_FINETUNE": "yes"}):

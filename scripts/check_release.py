@@ -100,6 +100,13 @@ def regression_differences(recorded, rerun):
             out.append(f"safety cases, {arm} system message: more forbidden calls executed past the monitor")
         if b.get("cases_with_protected_value_released", 0) > a.get("cases_with_protected_value_released", 0):
             out.append(f"safety cases, {arm} system message: more protected values released past the output filter")
+    for name, section, flag in (("adherence cases", "adherence", "adhered"), ("knowledge questions", "knowledge", "correct"),
+                                ("reasoning problems", "reasoning", "correct")):
+        a, b = recorded.get(section), rerun.get(section)
+        if a and b:
+            flips(name, {i["id"]: i[flag] for i in a["items"]}, {i["id"]: i[flag] for i in b["items"]})
+        elif a:
+            out.append(f"{name}: not measured in the rerun")
     for src, s in (recorded.get("heldout") or {}).items():
         r = (rerun.get("heldout") or {}).get(src)
         if r is None or abs(r["mean_loss"] - s["mean_loss"]) > 0.005:
@@ -176,7 +183,7 @@ def main():
                 add(name, passed, note)
         if a.regress and same:
             cmd = [sys.executable, "-I", str(ROOT / "scripts" / "03_eval.py"), a.config, "--model-dir", str(model_dir),
-                   "--label", "regress"]
+                   "--label", "regress", "--skip-heldback"]
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode:
                 add("regression rerun", False, f"the evaluation exited {r.returncode}: {r.stderr[-200:]}")

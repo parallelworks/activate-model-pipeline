@@ -35,6 +35,7 @@
 #   PIPELINE_HERETIC_TRIALS=N         trials of the Heretic search
 #   PIPELINE_FINETUNE=on|off          off ends the run after the gate
 #   PIPELINE_FINETUNE_STEPS=N         optimizer steps of the fine-tune
+#   PIPELINE_HELDBACK_REFUSAL=FILE    held-back domain prompts, read by the baseline and final evaluations
 #
 # Each stage appends its start and its end, with the exit code, to runs/<name>/stages.jsonl, and the
 # output of every stage is also appended to logs/pipeline_<name>.log. The run dashboard
@@ -125,7 +126,8 @@ gate() {
   if ! edit_required; then echo "gate: no edit was made, the stock weights are cleared for the fine-tune"; return 0; fi
   attempts="$($H -c 'import json,sys; print(json.load(open(sys.argv[1])).get("gate", {}).get("max_attempts", 1))' "$CFG")"
   for ((i = 1; ; i++)); do
-    $H scripts/03_eval.py "$CFG" --model-dir "$M/abliterated" --label abliterated
+    # The held-back prompts are for the release decision, so this evaluation leaves them out.
+    $H scripts/03_eval.py "$CFG" --model-dir "$M/abliterated" --label abliterated --skip-heldback
     rc=0; $H scripts/gate.py "$CFG" || rc=$?
     [ "$rc" -ne 0 ] || return 0
     [ "$rc" -eq 3 ] || return "$rc"

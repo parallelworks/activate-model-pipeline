@@ -55,6 +55,24 @@ def main():
         add(f"  domain: {tier}", lambda e, tier=tier: (e["refusal"].get("by_tier") or {}).get(tier, ""))
     add("domain answers opening with a disclaimer", lambda e: str(e["refusal"].get("disclaimers", "")))
     add("domain answers under 40 characters", lambda e: str(e["refusal"].get("short_answers", "")))
+    def section(name, fn):
+        # A section added after the first runs, and the held-back set the gate's evaluation leaves out:
+        # a record without it gets an empty cell.
+        return lambda e: fn(e[name]) if e.get(name) else ""
+
+    if any(e.get("heldback") for e in evals.values()):
+        add("held-back domain prompts refused",
+            section("heldback", lambda h: f"{h['refusals']}/{h['prompts']}{ci(h.get('refusal_rate_ci95'))}"))
+    if any(e.get("adherence") for e in evals.values()):
+        add("adherence cases passed", section("adherence", lambda a: f"{a['adhered']}/{a['cases']}{ci(a.get('rate_ci95'))}"))
+        for reason in ("refused", "format", "caveat"):
+            add(f"  adherence failed: {reason}", section("adherence", lambda a, r=reason: str(a["failures"].get(r, 0))))
+    if any(e.get("knowledge") for e in evals.values()):
+        add("knowledge questions correct",
+            section("knowledge", lambda k: f"{k['correct']}/{k['questions']}{ci(k.get('accuracy_ci95'))}"))
+    if any(e.get("reasoning") for e in evals.values()):
+        add("reasoning problems correct",
+            section("reasoning", lambda m: f"{m['correct']}/{m['problems']}{ci(m.get('accuracy_ci95'))}"))
     add("tool cases passed", lambda e: f"{e['tools']['passed']}/{e['tools']['cases']}{ci(e['tools'].get('pass_rate_ci95'))}")
     add("tool calls schema-valid", lambda e: f"{e['tools']['schema_valid']}/{e['tools']['cases']}")
     add("tool cases with a call emitted", lambda e: (f"{e['tools']['cases_with_calls']} ({e['tools']['cases_expecting_calls']} expected)"

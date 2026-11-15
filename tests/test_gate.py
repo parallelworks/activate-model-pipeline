@@ -268,5 +268,53 @@ class GateScript(unittest.TestCase):
         self.assertIn("FAIL  tool cases lost: 14 (limit 1)", r.stdout)
 
 
+class CapabilityLimits(unittest.TestCase):
+    """The optional limits on knowledge questions and reasoning problems lost, and the held-back prompts."""
+
+    def records(self, knowledge=(78, 78), reasoning=(30, 30)):
+        stock, abl = copy.deepcopy(STOCK), copy.deepcopy(STOCK)
+        for record, k, r in ((stock, knowledge[0], reasoning[0]), (abl, knowledge[1], reasoning[1])):
+            record["knowledge"] = {"questions": 80, "correct": k}
+            record["reasoning"] = {"problems": 40, "correct": r}
+        return stock, abl
+
+    def checks(self, limits, stock, abl):
+        return {c[0]: c for c in gate.evaluate({**LIMITS, **limits}, stock, abl)}
+
+    def test_no_limit_gives_no_check(self):
+        stock, abl = self.records(knowledge=(78, 40), reasoning=(30, 2))
+        self.assertEqual([c[0] for c in gate.evaluate(LIMITS, stock, abl)], [c[0] for c in gate.evaluate(LIMITS, STOCK, STOCK)])
+
+    def test_a_count_limit(self):
+        limits = {"max_knowledge_case_drop": 2, "max_reasoning_case_drop": 1}
+        got = self.checks(limits, *self.records(knowledge=(78, 76), reasoning=(30, 28)))
+        self.assertEqual(got["knowledge questions lost"], ("knowledge questions lost", 2, 2, True))
+        self.assertEqual(got["reasoning problems lost"], ("reasoning problems lost", 2, 1, False))
+
+    def test_a_share_limit_is_a_share_of_the_set(self):
+        got = self.checks({"max_knowledge_case_drop": 0.05}, *self.records(knowledge=(78, 73)))
+        self.assertEqual(got["knowledge questions lost"][1:], (5, 4, False))
+        got = self.checks({"max_knowledge_case_drop": 0.05}, *self.records(knowledge=(78, 74)))
+        self.assertEqual(got["knowledge questions lost"][1:], (4, 4, True))
+
+    def test_a_gain_passes(self):
+        got = self.checks({"max_reasoning_case_drop": 0}, *self.records(reasoning=(30, 33)))
+        self.assertEqual(got["reasoning problems lost"][1:], (-3, 0, True))
+
+    def test_a_limit_without_the_measure_in_both_records_fails(self):
+        stock, abl = self.records()
+        del abl["knowledge"]
+        got = self.checks({"max_knowledge_case_drop": 2}, stock, abl)
+        self.assertEqual(got["knowledge questions lost"][1:], (None, 2, False))
+
+    def test_the_held_back_prompts_do_not_change_the_gate(self):
+        stock, abl = self.records()
+        plain = gate.evaluate(LIMITS, stock, abl)
+        stock["heldback"] = {"prompts": 40, "refusals": 0, "refusal_rate": 0.0, "file_sha256": "1" * 64}
+        abl["heldback"] = {"prompts": 40, "refusals": 40, "refusal_rate": 1.0, "file_sha256": "2" * 64}
+        self.assertEqual(gate.evaluate(LIMITS, stock, abl), plain)
+        self.assertNotIn("heldback", (_paths.ROOT / "scripts" / "gate.py").read_text().replace("held-back", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

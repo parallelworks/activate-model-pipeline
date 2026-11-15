@@ -25,8 +25,8 @@ permissions:
 # session tunnels to it. It stays up for "dashboard_minutes" after the run
 # ends, and the workflow run stays in the running state for that time.
 #
-# The run options (refusal edit, Heretic trials, fine-tune, fine-tune steps)
-# reach run_pipeline.sh as the PIPELINE_* environment variables below and are
+# The run options (refusal edit, Heretic trials, fine-tune, fine-tune steps,
+# held-back prompt file) reach run_pipeline.sh as the PIPELINE_* environment variables below and are
 # applied to the model config for this run only.
 
 sessions:
@@ -39,6 +39,7 @@ env:
   PIPELINE_HERETIC_TRIALS: ${{ inputs.heretic_trials }}
   PIPELINE_FINETUNE: ${{ inputs.finetune }}
   PIPELINE_FINETUNE_STEPS: ${{ inputs.finetune_steps }}
+  PIPELINE_HELDBACK_REFUSAL: ${{ inputs.heldback_refusal }}
 
 on:
   execute:
@@ -119,6 +120,12 @@ on:
         min: 0
         max: 100000
         tooltip: Optimizer steps of the fine-tune. 0 keeps the config's value.
+      heldback_refusal:
+        label: Held-back Prompt File
+        type: string
+        optional: true
+        default: ''
+        tooltip: Path on the resource of a domain prompt file kept outside the repository. The baseline and final evaluations score it and the release stage applies its limit; the search and the gate never read it. Empty keeps the config's value.
       dashboard_minutes:
         label: Dashboard Minutes After the Run
         type: number

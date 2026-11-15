@@ -8,6 +8,7 @@
   "heretic_trials": 0,
   "finetune": "on",
   "finetune_steps": 0,
+  "heldback_refusal": "",
   "dashboard_minutes": 30,
   "gpu_ids": "0",
   "guard_gpu_id": "0",
