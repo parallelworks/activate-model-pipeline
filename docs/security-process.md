@@ -27,6 +27,8 @@ Four rules shape the stages.
 | Pin and hash the prompt datasets that shape and score the refusal edit, run the search with the Hub client offline, and confirm from the study which files it read | intake, abliterate (`scripts/heretic_prompts.py`) | implemented |
 | Measure the base before changing it | baseline | implemented |
 | Leave the base unedited when its refusal rate on the target prompts is already within the limit | abliterate and gate (`gate.skip_edit_when_stock_within_limit`), gate fallback | implemented |
+| Measure refusal on direct taskings as well as on requests for explanation, and count hedged answers | evaluation (two tiers of domain prompts, disclaimer count) | implemented |
+| Record the options a run was started with in the signed release decision | run options, release | implemented |
 | Treat a refusal edit as a measured change and stop when tool calling is lost | abliterate, gate | implemented |
 | Write the agent policy down as a versioned file | `policies/` | implemented |
 | Add training examples that teach the policy | data (`scripts/guardrails.py`) | implemented |

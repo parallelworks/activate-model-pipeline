@@ -159,7 +159,9 @@ def main():
                      + f", evidence bundle of {rel['bundle']['files']} files signed; signature checks "
                      + ("passed" if rel.get("signature_checks_passed") else "FAILED")
                      + {True: ", including a verification with no network.", False: ", and the verification with no network failed.",
-                        None: "; the verification with no network was not run on this host."}[offline]), ""]
+                        None: "; the verification with no network was not run on this host."}[offline])
+                  + (" Run options in effect: " + ", ".join(f"{k} {v}" for k, v in rel["run_options"].items()) + "."
+                     if rel.get("run_options") else ""), ""]
     log = run / "monitoring.jsonl"
     if log.exists():
         entries = [json.loads(x) for x in log.read_text().splitlines() if x.strip()]

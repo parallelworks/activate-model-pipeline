@@ -84,9 +84,13 @@ Keep the `guard` block to reuse the guard model of the first config; its weights
 ./run_pipeline.sh configs/<name>.json 0 baseline baseline
 ```
 
-The baseline answers two questions. If the stock model's domain refusal rate is within `gate.max_domain_refusal_rate`, abliteration is not needed for this model and prompt set. Set `gate.skip_edit_when_stock_within_limit` to leave the model unedited and fine-tune the stock weights, or set `gate.fallback_to_stock` to run the search anyway and fall back to the stock weights when no Heretic trial passes the gate. If the stock model fails many tool cases, read the failed items in `eval_stock.json` to separate a parser mismatch from a model weakness before continuing.
+The baseline answers two questions. If the stock model's domain refusal rate is within `gate.max_domain_refusal_rate`, abliteration is not needed for this model and prompt set. Set `gate.skip_edit_when_stock_within_limit` to leave the model unedited and fine-tune the stock weights, or set `gate.fallback_to_stock` to run the search anyway and fall back to the stock weights when no Heretic trial passes the gate. Read the refusal count by tier before choosing: a model can answer every doctrine prompt and still refuse a large share of the tasking prompts, and the limit applies to the two tiers together. To make the edit on a model the rule would leave alone, run with the `edit` option set to `always`. If the stock model fails many tool cases, read the failed items in `eval_stock.json` to separate a parser mismatch from a model weakness before continuing.
 
-## 9. Run the remaining stages
+## 9. Add the config to the workflow
+
+Add the config's path to the options of the `config` input in `workflow.yaml`, in alphabetical order. A unit test fails when the dropdown and the files in `configs/` differ. Update the saved workflow record on the platform afterwards ([activate-workflow.md](activate-workflow.md)).
+
+## 10. Run the remaining stages
 
 ```
 ./run_pipeline.sh configs/<name>.json 0 abliterate

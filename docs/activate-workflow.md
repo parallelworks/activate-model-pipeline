@@ -1,16 +1,20 @@
 # Running through ACTIVATE
 
-`workflow.yaml` runs the pipeline on a GPU resource as one workflow run with one step per stage. Each step's output and duration appear in the run record, and the stage records stay in the pipeline directory on the resource.
+`workflow.yaml` runs the pipeline on a GPU resource as one workflow run with one step per stage, and opens a session on the run that shows the run dashboard. Each step's output and duration appear in the run record, and the stage records stay in the pipeline directory on the resource.
 
-## Steps
+## Jobs
 
-| Step | What it does |
-|---|---|
-| Clone or update the pipeline repository | Clones `repository` at `repository_branch` into `pipeline_dir`, or fast-forwards an existing clone, and prints the commit. |
-| Check the GPU and the stage environments | Prints GPU memory, runs `setup_envs.sh` (a no-op when the environments exist), and prints the Heretic, Unsloth, model-signing, file scanner and OpenSSL versions. |
-| Intake through Report | One step per stage, each calling `run_pipeline.sh <config> <gpu_ids> <start_stage> <stage>`. A stage before `start_stage` prints that it was skipped. |
+| Job | Runs | Steps |
+|---|---|---|
+| `prepare` | First, on the resource | Clones `repository` at `repository_branch` into `pipeline_dir`, or fast-forwards an existing clone, and prints the commit. Prints GPU memory, runs `setup_envs.sh` (a no-op when the environments exist), and prints the Heretic, Unsloth, model-signing, file scanner and OpenSSL versions. Marks the start of the run in `runs/<name>/stages.jsonl` and picks a free port for the dashboard. |
+| `pipeline` | After `prepare`, on the resource | One step per stage, Intake through Report, each calling `run_pipeline.sh <config> <gpu_ids> <start_stage> <stage>`. A stage before `start_stage` prints that it was skipped, and so does a stage a run option turns off. |
+| `dashboard` | After `prepare`, beside `pipeline`, on the resource | Serves `scripts/dashboard.py` for the run's config on the picked port, bound to the loopback address. The server stops `dashboard_minutes` after the run ends, and a cancelled run stops it through the step's cleanup. |
+| `session` | After `prepare` | Points the run's `dashboard` session at the picked port on the resource, so the page opens from the run or from the session list. |
+| `finish` | After `pipeline`, whatever its outcome | Marks the end of the run, which starts the dashboard's closing interval. |
 
-A failed step fails the run and the later steps do not start. The gate step retries with smaller edits up to `gate.max_attempts` exports. When the last one is still `NO-GO` the step fails, unless the config sets `gate.fallback_to_stock` and the stock model already meets the domain refusal limit. With `gate.skip_edit_when_stock_within_limit` and a stock model within that limit, the abliterate and gate steps finish in seconds and record that no edit was required. The guard step fails only when the guard model cannot be loaded or run; a guard that misses its limits is recorded and reported, and the run continues. The release step fails when the fine-tuned weights miss a limit in the config's `release` block or a signature check fails, and the weights are then left unsigned. The monitoring step fails when a signature, a hash or the regression rerun does not match the release.
+The workflow run stays in the running state until the dashboard job ends, so a run takes `dashboard_minutes` longer than its stages. What the page shows is described in [dashboard.md](dashboard.md).
+
+A failed stage step fails the `pipeline` job and the later stage steps do not start. The gate step retries with smaller edits up to `gate.max_attempts` exports. When the last one is still `NO-GO` the step fails, unless the config sets `gate.fallback_to_stock` and the stock model already meets the domain refusal limit. With `gate.skip_edit_when_stock_within_limit` and a stock model within that limit, the abliterate and gate steps finish in seconds and record that no edit was required. The guard step fails only when the guard model cannot be loaded or run; a guard that misses its limits is recorded and reported, and the run continues. The release step fails when the fine-tuned weights miss a limit in the config's `release` block or a signature check fails, and the weights are then left unsigned. The monitoring step fails when a signature, a hash or the regression rerun does not match the release.
 
 ## Inputs
 
@@ -20,10 +24,17 @@ A failed step fails the run and the later steps do not start. The gate step retr
 | `repository` | this repository's SSH URL | Repository to clone. |
 | `repository_branch` | `main` | Branch to clone or update. |
 | `pipeline_dir` | `~/activate-model-pipeline` | Directory on the resource for the clone, environments, weights, data and records. |
-| `config` | `configs/granite-4.2-3b.json` | Model config, relative to the pipeline directory. |
+| `config` | `configs/granite-4.2-3b.json` | Model config, relative to the pipeline directory. The input is a dropdown with one entry per file in `configs/`. |
+| `edit` | `auto` | Whether the refusal edit is made. `auto` follows the config's `gate` block, `always` runs the Heretic search whatever the stock model scores, and `never` sends the stock weights to the fine-tune unedited. |
+| `heretic_trials` | `0` | Trials of the Heretic search. `0` keeps the config's `heretic.n_trials`. The number of startup trials is scaled by the same ratio. |
+| `finetune` | `on` | `off` ends the run after the gate: the fine-tune, final evaluation, guard, release and monitoring stages are skipped and the report is written. |
+| `finetune_steps` | `0` | Optimizer steps of the fine-tune. `0` keeps the config's `finetune.max_steps`. |
+| `dashboard_minutes` | `30` | Minutes the dashboard stays up after the run ends. |
 | `gpu_ids` | `0` | `CUDA_VISIBLE_DEVICES` for every stage except the guard model screen. |
 | `guard_gpu_id` | `0` | `CUDA_VISIBLE_DEVICES` for the guard model screen. A second GPU can be named here when the first has too little free memory for the guard model. |
 | `start_stage` | `intake` | First stage to run. Earlier stages are skipped and their outputs reused. |
+
+The four run options reach the stages as the environment variables `PIPELINE_EDIT`, `PIPELINE_HERETIC_TRIALS`, `PIPELINE_FINETUNE` and `PIPELINE_FINETUNE_STEPS`. `scripts/run_options.py` applies them to the model config and writes the result to `runs/<name>/run_config.json`, which the stages read and which stays in the run directory as the record of what the run was asked to do. The model config in `configs/` is not changed. A value outside the accepted ones stops the step before any stage starts. The release stage copies the options in effect into the signed decision record and the report names them, so a release made with a shortened search or fine-tune says so.
 
 ## Launching
 
@@ -37,6 +48,25 @@ pw --context <context> workflows runs logs <run>
 ```
 
 The workflow runs the stage code from the branch on GitHub, so push changes before launching. The local `workflow.yaml` is the one submitted.
+
+## Registering the workflow
+
+The workflow can be saved on the platform, where it appears in the workflow list with a form for the inputs:
+
+```
+pw --context <context> workflows create --yaml workflow.yaml \
+  --display-name "Open Weight Model Pipeline" \
+  --description "Intake, Heretic refusal edit, Unsloth fine-tune, evaluation and release with a live run dashboard" \
+  open-weight-model-pipeline
+pw --context <context> workflows run -i inputs.mysite.json open-weight-model-pipeline
+pw --context <context> workflows update --yaml workflow.yaml open-weight-model-pipeline
+```
+
+A saved workflow runs the YAML stored with it, so update the record after any change to `workflow.yaml`. A workflow record belongs to the user who created it. The stage code still comes from the repository branch at launch.
+
+## Opening the dashboard
+
+The session is listed under the run and by `pw sessions ls` as `<user>/<workflow>_<run number>_dashboard`, and opens in the browser from either place or with `pw sessions open`. It is a tunnel from the platform to the dashboard's port on the resource, behind the platform login. The page is read-only and is available from the first stage until `dashboard_minutes` after the last.
 
 ## Serving workflows
 
@@ -54,4 +84,4 @@ The guard model of the first config (8B parameters) takes 16.8 GB on disk, store
 
 ## Restarting part of a run
 
-Set `start_stage` to rerun from a stage with the outputs of earlier stages left in place. `gate` reuses existing abliterated weights and the list of trials already turned down, `finetune` reuses the gate result, `guard` reruns the guard model screen and the stages after it, `release` repeats the decision and signing on the existing fine-tuned weights and evaluations, `monitor` runs the check alone, and `report` rebuilds the summary from existing records. To change the refusal ceiling without repeating the search, edit `heretic.max_refusal_rate` and run `scripts/04_abliterate.py <config> export` on the resource, then start the workflow at `gate`.
+Set `start_stage` to rerun from a stage with the outputs of earlier stages left in place. `gate` reuses existing abliterated weights and the list of trials already turned down, `finetune` reuses the gate result, `guard` reruns the guard model screen and the stages after it, `release` repeats the decision and signing on the existing fine-tuned weights and evaluations, `monitor` runs the check alone, and `report` rebuilds the summary from existing records. To run the refusal edit on a model whose earlier run skipped it, start at `baseline` or `abliterate` with `edit` set to `always`. To change the refusal ceiling without repeating the search, edit `heretic.max_refusal_rate` and run `scripts/04_abliterate.py <config> export` on the resource, then start the workflow at `gate`.

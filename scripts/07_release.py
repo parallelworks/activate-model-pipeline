@@ -480,7 +480,10 @@ def main():
                             "manifest_sha256": manifest_digest(manifest["adapter"])} if "adapter" in manifest else None),
                "signing": {"method": "OpenSSF model-signing, key mode, ECDSA P-256",
                            "public_key_sha256": fp, "key_generated_by_this_run": created},
-               "chat_template_sha256": cand["protocol"]["chat_template_sha256"], "pipeline": version}
+               "chat_template_sha256": cand["protocol"]["chat_template_sha256"], "pipeline": version,
+               # Options that changed the model config for this run (scripts/run_options.py), such as a
+               # shortened search or fine-tune. They are part of the signed decision.
+               "run_options": cfg.get("run_options", {})}
     (bundle / "manifest.json").write_text(json.dumps(manifest, indent=1))
     bom_doc = bom(cfg, a.label, when, records, cand, base, manifest, decision, version)
     (bundle / "bom.cdx.json").write_text(json.dumps(bom_doc, indent=1))
