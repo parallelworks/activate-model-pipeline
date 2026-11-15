@@ -290,7 +290,9 @@ function liveNote(s, st) {
   }
   if (s.evaluation) {
     const e = s.evaluation, pass = e.pass > 1 ? `, pass ${e.pass}` : "";
-    return `${e.label} weights: ${e.section}${e.total ? ` ${e.done} of ${e.total}` : ""}${pass}`;
+    // The counts are responses generated so far. A bare "refusal 8 of 80" reads as a result.
+    const sets = {refusal: "domain prompts", tools: "tool cases", heldout: "held-out loss", safety: "safety cases", canaries: "canaries"};
+    return `${e.label} weights, ${sets[e.section] ?? e.section}${e.total ? `: ${e.done} of ${e.total} generated` : ""}${pass}`;
   }
   return "";
 }
