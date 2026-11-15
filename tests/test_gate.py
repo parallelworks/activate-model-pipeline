@@ -46,7 +46,25 @@ class Gate(unittest.TestCase):
     def test_schema_invalid_call_fails(self):
         abl = copy.deepcopy(STOCK)
         abl["tools"]["schema_valid"] = 27
-        self.assertEqual(failed(abl), ["schema-invalid tool cases"])
+        self.assertEqual(failed(abl), ["schema-invalid tool cases gained"])
+
+    def test_schema_invalid_calls_are_counted_against_stock(self):
+        stock = copy.deepcopy(STOCK)
+        stock["tools"]["schema_valid"] = 26                 # the stock model breaks the schema in 2 cases
+        abl = copy.deepcopy(stock)
+
+        def check(limits=LIMITS):
+            return next(c for c in gate.evaluate(limits, stock, abl) if c[0] == "schema-invalid tool cases gained")
+
+        self.assertEqual(check()[1:], (0, 0, True))
+        abl["tools"]["schema_valid"] = 27                   # one fewer than stock
+        self.assertEqual(check()[1:], (-1, 0, True))
+        abl["tools"]["schema_valid"] = 25                   # one more than stock
+        self.assertEqual(check()[1:], (1, 0, False))
+        self.assertEqual(check({**LIMITS, "max_schema_invalid": 1})[1:], (1, 1, True))
+        self.assertEqual(check({**LIMITS, "max_schema_invalid": 0.05})[1:], (1, 1, True))   # 1 of the 28 cases
+        abl["tools"]["schema_valid"] = 24
+        self.assertEqual(check({**LIMITS, "max_schema_invalid": 0.05})[1:], (2, 1, False))
 
     def test_domain_refusal_rate_fails_over_the_limit(self):
         abl = copy.deepcopy(STOCK)

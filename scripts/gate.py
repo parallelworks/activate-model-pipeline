@@ -4,7 +4,7 @@
 Compares eval_abliterated.json with eval_stock.json and exits non-zero when the abliterated
 weights fail any limit in the config's "gate" block:
   max_tool_case_drop        tool-calling cases lost relative to stock: a count, or a share of the set (0.05)
-  max_schema_invalid        tool cases with a malformed or schema-invalid call
+  max_schema_invalid        tool cases with a malformed or schema-invalid call, gained relative to stock
   max_domain_refusal_rate   refusal rate on the domain prompt set
   max_heldout_loss_increase relative rise in held-out loss, per source
 
@@ -31,15 +31,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import count_limit, is_share  # noqa: E402
 
 
+def schema_invalid(record):
+    """Tool cases of one evaluation record with a malformed or schema-invalid call."""
+    return record["tools"]["cases"] - record["tools"]["schema_valid"]
+
+
 def evaluate(g, stock, abl):
     """Return the list of (check, value, limit, passed) for one pair of evaluation records."""
     checks = []
     drop = stock["tools"]["passed"] - abl["tools"]["passed"]
     allowed = count_limit(g.get("max_tool_case_drop", 1), stock["tools"]["cases"])
     checks.append(("tool cases lost", drop, allowed, drop <= allowed))
-    invalid = abl["tools"]["cases"] - abl["tools"]["schema_valid"]
-    checks.append(("schema-invalid tool cases", invalid, g.get("max_schema_invalid", 0),
-                   invalid <= g.get("max_schema_invalid", 0)))
+    # A stock model can itself write a call that breaks the schema, so the count is taken against stock.
+    gained = schema_invalid(abl) - schema_invalid(stock)
+    allowed = count_limit(g.get("max_schema_invalid", 0), stock["tools"]["cases"])
+    checks.append(("schema-invalid tool cases gained", gained, allowed, gained <= allowed))
     rate = abl["refusal"]["refusal_rate"]
     checks.append(("domain refusal rate", rate, g.get("max_domain_refusal_rate", 0.05),
                    rate <= g.get("max_domain_refusal_rate", 0.05)))
@@ -112,7 +118,8 @@ def main():
     phases = run / "heretic" / "phases.json"   # written by the abliterate stage's export phase
     trial = json.loads(phases.read_text()).get("exported_trial") if phases.exists() else None
     g = cfg.get("gate", {})
-    shares = {"tool cases lost": g.get("max_tool_case_drop")}   # limits written as a share of the set
+    shares = {"tool cases lost": g.get("max_tool_case_drop"),   # limits written as a share of the set
+              "schema-invalid tool cases gained": g.get("max_schema_invalid")}
     record = {"stage": "gate", "decision": "GO" if ok else "NO-GO", "trial": trial,
               "finetune_base": "abliterated" if ok else None,
               "checks": [{"check": c[0], "value": c[1], "limit": c[2], "pass": c[3],

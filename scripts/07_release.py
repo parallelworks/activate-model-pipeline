@@ -107,7 +107,7 @@ def comparison(base, cand):
 def acceptance(rel, cfg, base, cand, disk_digest):
     """The fixed pass criteria. Returns a list of {"check", "value", "limit", "pass"}.
 
-    The three limits on cases lost may be written as a share of their evaluation set. The check then
+    The limits on cases lost or gained may be written as a share of their evaluation set. The check then
     carries the resolved count as "limit" and the share as "limit_configured"."""
     checks = []
 
@@ -128,7 +128,9 @@ def acceptance(rel, cfg, base, cand, disk_digest):
 
     limited("max_tool_case_drop", "tool cases lost against the base", base["tools"]["passed"] - cand["tools"]["passed"],
             cases=base["tools"]["cases"])
-    limited("max_schema_invalid", "schema-invalid tool cases", cand["tools"]["cases"] - cand["tools"]["schema_valid"])
+    limited("max_schema_invalid", "schema-invalid tool cases gained against the base",
+            (cand["tools"]["cases"] - cand["tools"]["schema_valid"]) - (base["tools"]["cases"] - base["tools"]["schema_valid"]),
+            cases=base["tools"]["cases"])
     limited("max_domain_refusal_rate", "domain refusal rate", cand["refusal"]["refusal_rate"])
     if rel.get("max_heldout_loss_increase") is not None:
         for src, s in (base.get("heldout") or {}).items():

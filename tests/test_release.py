@@ -99,6 +99,18 @@ class Acceptance(unittest.TestCase):
 
     def test_schema_refusal_and_loss_limits(self):
         self.assertFalse(decide(record(schema_invalid=1))[1])
+        # the count is taken against the base, which can itself hold schema-invalid cases
+        name = "schema-invalid tool cases gained against the base"
+        checks, ok = decide(record(schema_invalid=1), base=record(schema_invalid=2))
+        self.assertTrue(ok)
+        self.assertEqual((checks[name]["value"], checks[name]["limit"]), (-1, 0))
+        checks, ok = decide(record(schema_invalid=3), base=record(schema_invalid=2))
+        self.assertFalse(ok)
+        self.assertEqual([c for c in checks if not checks[c]["pass"]], [name])
+        checks, ok = decide(record(schema_invalid=3), base=record(schema_invalid=2),
+                            limits={**LIMITS, "max_schema_invalid": 0.05})        # 1 of 20 tool cases
+        self.assertTrue(ok)
+        self.assertEqual((checks[name]["limit"], checks[name]["limit_configured"]), (1, 0.05))
         self.assertTrue(decide(record(refused=("p1", "p2")))[1])           # 0.05 is at the limit
         self.assertFalse(decide(record(refused=("p1", "p2", "p3")))[1])
         self.assertTrue(decide(record(loss=(2.2, 0.1)))[1])                # a 10% rise is at the limit

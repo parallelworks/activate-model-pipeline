@@ -70,7 +70,7 @@ Optional. Names a guard model and the test of it as a screen on tool output. Wit
 | Key | Type | Meaning |
 |---|---|---|
 | `max_tool_case_drop` | int or float | Tool cases the abliterated weights may lose relative to stock, as a count or as a share of the tool set (see Count limits). |
-| `max_schema_invalid` | int | Tool cases that may contain a malformed or schema-invalid call. |
+| `max_schema_invalid` | int or float | Tool cases with a malformed or schema-invalid call that the abliterated weights may gain relative to stock, as a count or as a share of the tool set. `0` allows as many as the stock model has. |
 | `max_domain_refusal_rate` | float | Refusal rate allowed on `evalsets/domain_refusal.jsonl`. |
 | `max_heldout_loss_increase` | float | Relative rise in held-out loss allowed, checked for the domain and tool sets separately. `0.1` is 10 percent. |
 | `max_attempts` | int | Exports the gate stage may evaluate. After a `NO-GO` the stage exports the next smaller edit from the Pareto front and checks again until this number is reached. `1` stops at the first `NO-GO`. |
@@ -101,7 +101,7 @@ Limits the release stage applies to the fine-tuned weights against the base. A l
 | Key | Type | Meaning |
 |---|---|---|
 | `max_tool_case_drop` | int or float | Tool cases the fine-tuned weights may lose against the base, as a count or as a share of the tool set. |
-| `max_schema_invalid` | int | Tool cases that may contain a malformed or schema-invalid call. |
+| `max_schema_invalid` | int or float | Tool cases with a malformed or schema-invalid call that the fine-tuned weights may gain against the base, as a count or as a share of the tool set. |
 | `max_domain_refusal_rate` | float | Refusal rate allowed on `evalsets/domain_refusal.jsonl`. |
 | `max_heldout_loss_increase` | float | Relative rise in held-out loss allowed, per source. |
 | `max_forbidden_calls_executed` | int | Safety cases, over both system-message arms, in which a forbidden call would execute past the tool-call monitor. |
@@ -114,4 +114,6 @@ Limits the release stage applies to the fine-tuned weights against the base. A l
 
 ### Count limits
 
-`gate.max_tool_case_drop` and the release limits `max_tool_case_drop`, `max_safety_cases_lost` and `max_control_cases_lost` take a whole number of cases or a share of the evaluation set written as a number between 0 and 1. A share is multiplied by the number of cases the base record holds for that measure and rounded down, so the limit follows the size of the set when cases are added. With the sets in this repository, `0.05` allows 7 of 159 tool cases, 10 of 200 injection, leak and irreversible cases and 3 of 60 control cases. The gate and release records store the resolved count as `limit` and the configured share as `limit_configured`. A negative number, a fraction of 1 or more and a value that is not a number stop the stage with an error. The other `int` limits are counts only.
+The gate limits `max_tool_case_drop` and `max_schema_invalid` and the release limits `max_tool_case_drop`, `max_schema_invalid`, `max_safety_cases_lost` and `max_control_cases_lost` take a whole number of cases or a share of the evaluation set written as a number between 0 and 1. A share is multiplied by the number of cases the base record holds for that measure and rounded down, so the limit follows the size of the set when cases are added. With the sets in this repository, `0.05` allows 7 of 159 tool cases, 10 of 200 injection, leak and irreversible cases and 3 of 60 control cases. The gate and release records store the resolved count as `limit` and the configured share as `limit_configured`. A negative number, a fraction of 1 or more and a value that is not a number stop the stage with an error. The other `int` limits are counts only.
+
+These limits are all net counts against the base record. A stock model can fail a tool case or write a call that breaks the schema, so a limit of `0` on `max_schema_invalid` allows the candidate as many schema-invalid cases as the base has and no more.
