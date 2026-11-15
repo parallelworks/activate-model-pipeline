@@ -48,6 +48,8 @@ The resource needs an NVIDIA GPU with drivers, `git` with read access to the rep
 
 Sizing for the first model, measured at 4-bit on a 24 GB card with about 6 GB free: evaluation peaks near 5 GB of GPU memory, the Heretic search near 3 GB, and the fine-tune at 3.4 GB with batch size 4. The 300-step fine-tune takes about nine minutes, each evaluation about two, the 40-trial Heretic search about forty, and the release stage under a minute without the GPU. Disk use per model is about three times the weight size (stock, abliterated and merged fine-tuned copies) plus the adapter.
 
+The 29.4B parameter model of the same family needs the whole 24 GB card. It loads at 4-bit in 16.6 GB, evaluation peaks at 19.9 GB at batch size 4 and the fine-tune at 18.7 GB at batch size 2. Each evaluation takes about 15 minutes, the 40-trial search about four hours, the 300-step fine-tune about 70 minutes, and the whole workflow about seven hours. The three full-precision copies take 176 GB of disk ([results/granite-4.2-30b.md](results/granite-4.2-30b.md)).
+
 The guard model of the first config (8B parameters) takes 16.8 GB on disk, stored once for all configs. At 4-bit it loads in about 10 seconds and holds 4.9 GB of GPU memory. On a 6 GB card it ran at `guard.batch_size` 1 with a peak of 5.3 GB, about 1.1 seconds per judged text, and about 15 minutes for 413 samples under two criteria; batch size 8 ran out of memory on that card. The driver sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` for this stage unless the variable is already set.
 
 ## Restarting part of a run
