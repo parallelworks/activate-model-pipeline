@@ -146,8 +146,7 @@ def main():
             print(f"the log {log_path.relative_to(ROOT)} is not appended to; investigate it first")
             sys.exit(6)
 
-    record_path, bundle = run / "release.json", run / "release"
-    record = json.loads(record_path.read_text()) if record_path.exists() else None
+    bundle = run / "release"
     decision_path = bundle / "decision.json"
     decided = json.loads(decision_path.read_text()) if decision_path.exists() else None
     add("release record exists and the decision was ACCEPT", bool(decided) and decided["decision"] == "ACCEPT",

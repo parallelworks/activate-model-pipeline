@@ -25,12 +25,36 @@ export interface Run {
   start_stage?: string | null;
   stage?: string | null;
   note?: string | null;
+  /** Seconds since the run last wrote a stage mark or a progress file, during a run. */
+  idle_seconds?: number | null;
+  /** True for a run that is marked running and has written nothing for an hour. */
+  stalled?: boolean;
   options?: {
     edit?: string | null;
     heretic_trials?: number | string | null;
     finetune?: string | null;
     finetune_steps?: number | string | null;
+    reuse?: string | null;
   } | null;
+}
+
+/** One row of runs.json: a run the dashboard found, for the run picker. */
+export interface RunRow {
+  id: string;
+  directory?: string;
+  name?: string;
+  model?: string | null;
+  state?: string;
+  stage?: string | null;
+  started?: string | null;
+  ended?: string | null;
+  last?: string | null;
+}
+
+export interface RunList {
+  runs?: RunRow[];
+  /** The run the server shows when the page names none. */
+  default?: string | null;
 }
 
 export interface Stage {
@@ -102,12 +126,21 @@ export interface Check {
   pass?: boolean;
 }
 
+/** A measure the gate recorded beside its checks, such as attack cases the edit lost. */
+export interface Recorded {
+  measure: string;
+  value?: number | null;
+  cases?: number | null;
+  by_category?: Record<string, number> | null;
+}
+
 export interface Decision {
   decision?: string;
   reason?: string | null;
   trial?: number | null;
   finetune_base?: string | null;
   checks?: Check[] | null;
+  recorded?: Recorded[] | null;
   signed?: boolean | null;
 }
 
@@ -120,6 +153,9 @@ export interface Gpu {
 }
 
 export interface RunState {
+  /** The run's id in runs.json: its checkout directory and its name. */
+  id?: string;
+  directory?: string;
   name?: string;
   model?: string;
   revision?: string | null;

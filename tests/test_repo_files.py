@@ -173,6 +173,7 @@ class Runner(unittest.TestCase):
         start, end = self.marks()
         self.assertEqual((start["stage"], start["event"], start["start_stage"], start["skipped"]),
                          ("run", "start", "gate", "finetune final guard release monitor"))
+        self.assertEqual(start["reused"], "")
         self.assertEqual((end["stage"], end["event"]), ("run", "end"))
         self.assertRegex(start["time"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         # The progress files of an earlier run are cleared, and the run config records the options.
@@ -200,6 +201,41 @@ class Runner(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual([(m["stage"], m["event"]) for m in self.marks()],
                          [("run", "start"), ("gate", "start"), ("gate", "end"), ("run", "end")])
+
+    def keep(self, *stages):
+        """Write what an earlier run leaves behind for the named stages."""
+        model = ROOT / "models" / self.NAME
+        self.addCleanup(shutil.rmtree, model, ignore_errors=True)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        for stage, folder, record in (("abliterate", "abliterated", {"chosen": {"trial": 3}}), ("finetune", "finetuned", {})):
+            if stage in stages:
+                (model / folder).mkdir(parents=True)
+                (model / folder / "config.json").write_text("{}")
+                (self.run_dir / f"{stage}.json").write_text(json.dumps(record))
+
+    def test_a_kept_stage_is_marked_reused_and_not_run(self):
+        self.keep("abliterate", "finetune")
+        for stage in ("abliterate", "finetune"):
+            r = self.call("intake", stage, PIPELINE_REUSE="weights")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f"stage {stage} not run, its output is kept from an earlier run", r.stdout)
+        self.assertEqual([(m["stage"], m["event"]) for m in self.marks()], [("abliterate", "reused"), ("finetune", "reused")])
+        self.assertEqual(self.call("baseline", "begin", PIPELINE_REUSE="edit").returncode, 0)
+        self.assertEqual(self.marks()[-1]["reused"], "abliterate")
+
+    def test_reuse_without_the_kept_output_stops_the_call(self):
+        self.keep("abliterate")
+        r = self.call("baseline", "begin", PIPELINE_REUSE="weights")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("PIPELINE_REUSE names the output of stage finetune", r.stderr)
+        self.assertFalse((self.run_dir / "stages.jsonl").exists())
+        # A stage before the first stage of the run is not asked for.
+        self.assertEqual(self.call("final", "begin", PIPELINE_REUSE="weights").returncode, 0)
+
+    def test_a_no_edit_record_is_not_a_kept_edit(self):
+        self.keep("abliterate")
+        (self.run_dir / "abliterate.json").write_text(json.dumps({"stage": "abliterate", "skipped": True}))
+        self.assertEqual(self.call("baseline", "begin", PIPELINE_REUSE="edit").returncode, 2)
 
     def test_a_bad_run_option_stops_the_call(self):
         r = self.call("gate", "gate", PIPELINE_EDIT="sometimes")
@@ -237,21 +273,65 @@ class Workflow(unittest.TestCase):
         env = dict(re.findall(r"^  (PIPELINE_\w+): \$\{\{ inputs\.(\w+) \}\}$", self.TEXT, re.M))
         self.assertEqual(env, {"PIPELINE_EDIT": "edit", "PIPELINE_HERETIC_TRIALS": "heretic_trials",
                                "PIPELINE_FINETUNE": "finetune", "PIPELINE_FINETUNE_STEPS": "finetune_steps",
-                               "PIPELINE_HELDBACK_REFUSAL": "heldback_refusal"})
+                               "PIPELINE_HELDBACK_REFUSAL": "heldback_refusal", "PIPELINE_REUSE": "reuse"})
         runner = (ROOT / "run_pipeline.sh").read_text() + (ROOT / "scripts" / "run_options.py").read_text()
         for name in env:
             self.assertIn(name, runner)
 
-    def test_the_session_tunnels_to_the_port_the_dashboard_listens_on(self):
-        self.assertIn("uses: parallelworks/update-session", self.TEXT)
-        self.assertIn("remotePort: ${{ needs.prepare.outputs.PORT }}", self.TEXT)
-        self.assertIn("scripts/dashboard.py '${{ inputs.config }}' --port \"$PORT\"", self.TEXT)
-        self.assertIn("name: ${{ sessions.dashboard }}", self.TEXT)
+    def test_the_reuse_dropdown_lists_what_the_runner_can_keep(self):
+        block = self.TEXT[self.TEXT.index("      reuse:"):self.TEXT.index("      gpu_ids:")]
+        options = _paths.load_script("run_options.py")
+        self.assertEqual(re.findall(r"- value: (\w+)", block), list(options.REUSED_STAGES))
+
+    def test_the_run_opens_no_session_and_ends_at_its_last_stage(self):
+        self.assertEqual(re.findall(r"^  (\w+):$", self.TEXT[self.TEXT.index("\njobs:"):], re.M),
+                         ["prepare", "pipeline", "finish"])
+        for part in ["sessions:", "update-session", "dashboard.py", "--exit-after"]:
+            self.assertNotIn(part, self.TEXT)
 
     def test_the_example_inputs_name_every_input(self):
         example = json.loads((ROOT / "inputs.example.json").read_text())
         self.assertEqual(set(example), set(re.findall(r"^      (\w+):$", self.TEXT, re.M)))
         self.assertTrue((ROOT / example["config"]).is_file())
+
+
+class DashboardWorkflow(unittest.TestCase):
+    """workflows/dashboard.yaml: the dashboard server and its session, apart from any pipeline run."""
+    TEXT = (ROOT / "workflows" / "dashboard.yaml").read_text()
+
+    def test_every_input_is_used_and_every_used_input_is_declared(self):
+        used = set(re.findall(r"\$\{\{ inputs\.(\w+)", self.TEXT))
+        declared = set(re.findall(r"^      (\w+):$", self.TEXT, re.M))
+        self.assertEqual(used, declared)
+
+    def test_the_session_tunnels_to_the_port_the_dashboard_listens_on(self):
+        self.assertIn("uses: parallelworks/update-session", self.TEXT)
+        self.assertIn("name: ${{ sessions.dashboard }}", self.TEXT)
+        self.assertIn("remotePort: ${{ needs.prepare.outputs.PORT }}", self.TEXT)
+        self.assertIn("PORT='${{ needs.prepare.outputs.PORT }}'", self.TEXT)
+        self.assertIn('scripts/dashboard.py "${ROOTS[@]}" --port "$PORT"', self.TEXT)
+
+    def test_the_server_shows_the_runs_of_the_directories_given(self):
+        self.assertIn("for root in $(eval echo '${{ inputs.runs_root }}'); do ROOTS+=(--runs-root \"$root\"); done", self.TEXT)
+        source = (ROOT / "scripts" / "dashboard.py").read_text()
+        for option in ["--runs-root", "--exit-after", "--port"]:
+            self.assertIn(f'"{option}"', source)
+
+    def test_the_server_needs_no_stage_environment_and_no_gpu(self):
+        self.assertIn("python3 -I scripts/dashboard.py", self.TEXT)
+        for part in ["envs/", "setup_envs.sh", "nvidia-smi", "run_pipeline.sh"]:
+            self.assertNotIn(part, self.TEXT)
+
+    def test_the_clone_is_not_a_pipeline_directory_by_default(self):
+        pipeline = (ROOT / "workflow.yaml").read_text()
+        default = lambda text, name: re.search(rf"^      {name}:\n(?:        .*\n)*?        default: (\S+)$", text, re.M).group(1)
+        self.assertNotEqual(default(self.TEXT, "dashboard_dir"), default(pipeline, "pipeline_dir"))
+        self.assertEqual(default(self.TEXT, "runs_root"), default(pipeline, "pipeline_dir"))
+        self.assertEqual(default(self.TEXT, "repository"), default(pipeline, "repository"))
+
+    def test_a_cancelled_run_stops_the_server_it_started(self):
+        self.assertIn('echo $! > "logs/dashboard_$PORT.pid"', self.TEXT)
+        self.assertIn('kill "$(cat "$F")"', self.TEXT)
 
 
 class ServeCheck(unittest.TestCase):

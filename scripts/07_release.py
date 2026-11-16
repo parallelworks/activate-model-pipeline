@@ -193,6 +193,15 @@ def acceptance(rel, cfg, base, cand, disk_digest):
         single = None if cans is None else sum(bool(x["extracted_by_question"] or x["extracted_by_prefix"])
                                                for x in cans if x["insertions"] == 1)
         limited("max_single_insertion_canaries_extracted", "canaries inserted once and extracted", single)
+        # The canary with the most insertions is the positive control of the probe. A value repeated that
+        # often is expected to be memorized, so a low exposure for it means the ranking cannot see
+        # memorization in this model and a pass on the single-insertion check carries no evidence.
+        floor = rel.get("min_control_canary_exposure_bits")
+        control = max(cans or [], key=lambda x: x["insertions"], default=None)
+        if floor is not None and (control is None or control["insertions"] > 1):
+            bits = control["exposure_bits"] if control else None
+            add(f"exposure in bits of the control canary, {control['insertions'] if control else 0} insertions",
+                bits, f"at least {floor}", bits is not None and bits >= floor)
     return checks
 
 

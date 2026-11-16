@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run dashboard: a read-only web page showing one model's run while it happens and after it ends.
+"""Run dashboard: a read-only web page showing a model's run while it happens and after it ends.
 
 The page shows the stage timeline, the Heretic search (one point per trial, refusals against KL
 divergence, with the Pareto front and the exported trial), the fine-tune loss by step, the progress of
@@ -25,8 +25,21 @@ The page is the built bundle in scripts/dashboard_dist: index.html, and under as
 stylesheet and its two fonts. The bundle is built from the source in dashboard/ and is committed, so
 the host of a run needs no Node. The page loads nothing from another host.
 
+The server has two modes. Given a model config it shows that model's run in this checkout. Given
+--runs-root it shows every run it finds under the named directories, and the page offers a choice of
+run. A root is a pipeline checkout, or a directory whose subdirectories are pipeline checkouts. A run
+is a directory runs/<name>/ holding stage marks or a stage record, and it is known to the page as
+<checkout directory>/<name>. The second mode needs no model config and no stage environment, so the
+server can outlive the runs it shows and can be started before the first one.
+
+  GET /             the page
+  GET /runs.json    the runs found, and the one the page shows first
+  GET /state.json   the state of one run: ?run=<id>, or the first one without it
+
 Usage: python -I scripts/dashboard.py configs/<model>.json [--port 8765] [--host 127.0.0.1]
-                                      [--exit-after-run-end SECONDS]
+                                      [--exit-after-run-end SECONDS] [--exit-after SECONDS]
+       python -I scripts/dashboard.py --runs-root DIR [--runs-root DIR ...] [--port 8765]
+                                      [--host 127.0.0.1] [--exit-after SECONDS]
 """
 import argparse
 import json
@@ -35,6 +48,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -58,6 +72,10 @@ EXITS = {("gate", 3): "the gate returned NO-GO", ("release", 4): "the release de
 LABELS = ["stock", "abliterated", "finetuned"]
 LOG_BYTES = 64 * 1024
 LOG_LINES = 60
+# A run whose marks say it is running and that has written nothing for this long is listed as stalled:
+# a stopped workflow or a killed stage leaves no end mark.
+STALLED_AFTER = 3600
+ACTIVITY = ["stages.jsonl", "eval_progress.json", "finetune_progress.json"]
 
 
 def read_json(path):
@@ -130,6 +148,10 @@ def stage_state(run, marks, now):
                     block["note"] = EXITS.get((name, block["exit"]), f"exit code {block['exit']}")
         elif any(m.get("event") == "skipped" for m in mine):
             block.update(status="skipped", note="turned off by a run option")
+        elif any(m.get("event") == "reused" for m in mine):
+            record = run / RECORDS[name]
+            block.update(status="kept", end=iso(record.stat().st_mtime) if record.exists() else None,
+                         note="output kept from an earlier run by the reuse option")
         elif (run / RECORDS[name]).exists() and (not marks or (starts and STAGES.index(name) < STAGES.index(head.get("start_stage", "intake")))):
             block.update(status="done" if not marks else "kept", end=iso((run / RECORDS[name]).stat().st_mtime),
                          note="" if not marks else "record kept from an earlier run")
@@ -332,7 +354,10 @@ def decision(record):
     return {"decision": record.get("decision"), "reason": record.get("reason", ""), "trial": record.get("trial"),
             "finetune_base": record.get("finetune_base"),
             "checks": [{"check": c.get("check"), "value": c.get("value"), "limit": c.get("limit"), "pass": bool(c.get("pass"))}
-                       for c in record.get("checks", [])]}
+                       for c in record.get("checks", [])],
+            # Measures the stage records without a limit of its own: counts only.
+            "recorded": [{"measure": r.get("measure"), "value": r.get("value"), "cases": r.get("cases"),
+                          "by_category": r.get("by_category") or {}} for r in record.get("recorded", [])]}
 
 
 def gpus():
@@ -380,12 +405,43 @@ class State:
     """Assembles the state for one model. Evaluation records are large, so they are parsed again only
     when their modification time changes."""
 
-    def __init__(self, cfg_path, root=ROOT):
+    def __init__(self, cfg_path, root=ROOT, name=None):
         self.root = Path(root)
-        self.base = read_json(cfg_path) or {}
-        self.name = self.base["name"]
+        self.base = (read_json(cfg_path) if cfg_path else None) or {}
+        self.name = name or self.base["name"]
         self.run = self.root / "runs" / self.name
+        self.id = f"{self.root.name}/{self.name}"
         self.cache = {}
+
+    @classmethod
+    def of_run(cls, root, name):
+        """The state of a run found on disk. The config is the one the run wrote, or else the model config
+        of that checkout; a run with neither is shown from its records alone."""
+        return cls(Path(root) / "configs" / f"{name}.json", root, name)
+
+    def log(self):
+        return self.root / "logs" / f"pipeline_{self.name}.log"
+
+    def idle_seconds(self, now=None):
+        """Seconds since the run last wrote a mark, a progress file or a log line, or None when it wrote none."""
+        times = []
+        for p in [self.run / f for f in ACTIVITY] + [self.log()]:
+            try:
+                times.append(p.stat().st_mtime)
+            except OSError:
+                pass
+        return max(0, round((now or time.time()) - max(times))) if times else None
+
+    def summary(self):
+        """One row of the list of runs."""
+        cfg = read_json(self.run / "run_config.json") or self.base
+        run, stages = stage_state(self.run, read_jsonl(self.run / "stages.jsonl"), iso(time.time()))
+        idle = self.idle_seconds()
+        stalled = run["state"] == "running" and idle is not None and idle > STALLED_AFTER
+        done = [s["end"] for s in stages if s["end"]]
+        return {"id": self.id, "directory": self.root.name, "name": self.name, "model": cfg.get("repo_id"),
+                "state": "stalled" if stalled else run["state"], "stage": run["stage"], "started": run["started"],
+                "ended": run["ended"], "last": run["ended"] or max(done, default=run["started"])}
 
     def evals(self):
         out = {}
@@ -424,9 +480,12 @@ class State:
         evals = {label: e for label, e in self.evals().items()
                  if has({"stock": "baseline", "abliterated": "gate", "finetuned": "final"}[label])}
         release = read_json(self.run / "release.json") if has("release") else None
+        idle = self.idle_seconds() if run["state"] == "running" else None
         return {
+            "id": self.id, "directory": self.root.name,
             "name": self.name, "model": cfg.get("repo_id"), "revision": (cfg.get("revision") or "")[:12], "time": now,
-            "run": dict(run, options=cfg.get("run_options", {})), "stages": stages,
+            "run": dict(run, options=cfg.get("run_options", {}), idle_seconds=idle,
+                        stalled=bool(idle is not None and idle > STALLED_AFTER)), "stages": stages,
             "heretic": heretic_state(self.run, cfg, now, journal=has("abliterate", ended + ("running", "stopped")),
                                      record=has("abliterate"), since=by_name["abliterate"]["start"]),
             "finetune": finetune_state(self.run, cfg, by_name["finetune"]["status"] == "running", record=has("finetune"),
@@ -437,8 +496,79 @@ class State:
             "gate": decision(read_json(self.run / "gate.json")) if has("gate") else None,
             "release": dict(decision(release), signed=bool(release.get("weights", {}).get("signature_sha256"))) if release else None,
             "gpus": gpus() if with_gpus else [],
-            "log": log_tail(self.root / "logs" / f"pipeline_{self.name}.log", self.root),
+            "log": log_tail(self.log(), self.root),
         }
+
+
+def run_dirs(roots):
+    """Yield (checkout directory, run name) for every run under the roots.
+
+    A root is a pipeline checkout or a directory of checkouts. A run is a directory under runs/ that
+    holds stage marks or a stage record. A name that would not fit in an address is left out."""
+    seen = set()
+    for root in roots:
+        root = Path(root).expanduser()
+        try:
+            folders = [root] + sorted(p for p in root.iterdir() if p.is_dir())
+        except OSError:
+            continue
+        for folder in folders:
+            try:
+                runs = sorted(p for p in (folder / "runs").iterdir() if p.is_dir())
+            except OSError:
+                continue
+            for run in runs:
+                key = (folder.resolve(), run.name)
+                if key in seen or not (SEGMENT.fullmatch(folder.name) and SEGMENT.fullmatch(run.name)):
+                    continue
+                if any((run / f).exists() for f in ["stages.jsonl", *RECORDS.values()]):
+                    seen.add(key)
+                    yield folder, run.name
+
+
+class Runs:
+    """The runs one server shows: the single run of a config, or every run found under the roots.
+
+    The State of a run is kept between requests, since it holds the parsed evaluation records."""
+
+    def __init__(self, roots=(), single=None):
+        self.roots = list(roots)
+        self.single = single
+        self.states = {single.id: single} if single else {}
+        self.lock = threading.Lock()
+
+    def scan(self):
+        if self.single:
+            return self.states
+        with self.lock:
+            found = {}
+            for folder, name in run_dirs(self.roots):
+                state = self.states.get(f"{folder.name}/{name}")
+                if state is None or state.root != folder:
+                    state = State.of_run(folder, name)
+                found[state.id] = state
+            self.states = found
+            return found
+
+    def listing(self):
+        rows = sorted((s.summary() for s in self.scan().values()), key=lambda r: r["last"] or "", reverse=True)
+        return {"runs": rows, "default": first_shown(rows), "time": iso(time.time())}
+
+    def get(self, run_id=None):
+        """The State for an id, the first shown run without one, or None."""
+        states = self.states if (run_id in self.states) else self.scan()
+        if run_id is None:
+            run_id = first_shown([s.summary() for s in states.values()])
+        return states.get(run_id)
+
+
+def first_shown(rows):
+    """The id of the run the page shows before the reader picks one: the running run that started last,
+    or else the run with the latest activity."""
+    running = [r for r in rows if r["state"] == "running"]
+    if running:
+        return max(running, key=lambda r: r["started"] or "")["id"]
+    return max(rows, key=lambda r: r["last"] or "")["id"] if rows else None
 
 
 def page(path):
@@ -463,7 +593,10 @@ def asset(path):
     return (kind, file.read_bytes()) if file and file.is_file() else None
 
 
-def make_handler(state):
+def make_handler(runs):
+    if not isinstance(runs, Runs):
+        runs = Runs(single=runs)
+
     class Handler(BaseHTTPRequestHandler):
         def send(self, code, kind, body):
             self.send_response(code)
@@ -477,10 +610,18 @@ def make_handler(state):
 
         def do_GET(self):
             # The page may be served behind a path prefix, so only the end of the path is matched.
-            path = self.path.split("?")[0]
-            if path.endswith("/state.json"):
+            path, _, query = self.path.partition("?")
+            if path.endswith("/state.json") or path.endswith("/runs.json"):
+                wanted = urllib.parse.parse_qs(query).get("run", [None])[0]
                 try:
-                    body = json.dumps(state.build()).encode()
+                    if path.endswith("/runs.json"):
+                        body = runs.listing()
+                    else:
+                        state = runs.get(wanted)
+                        if state is None:
+                            return self.send(404, "application/json", json.dumps({"error": "no such run"}).encode())
+                        body = state.build()
+                    body = json.dumps(body).encode()
                 except Exception as e:   # the page keeps its last render when a poll fails
                     return self.send(500, "application/json", json.dumps({"error": type(e).__name__}).encode())
                 return self.send(200, "application/json", body)
@@ -511,20 +652,33 @@ def run_is_over(marks, run):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("config")
+    ap.add_argument("config", nargs="?", help="model config; the page shows that model's run in this checkout")
+    ap.add_argument("--runs-root", action="append", default=[], metavar="DIR",
+                    help="show every run under DIR, a pipeline checkout or a directory of checkouts; may be repeated")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1", help="address to listen on; the default accepts local connections only")
     ap.add_argument("--exit-after-run-end", type=int, metavar="SECONDS",
-                    help="stop this many seconds after the run has ended; without it the server runs until stopped")
+                    help="with a config: stop this many seconds after the run has ended")
+    ap.add_argument("--exit-after", type=int, metavar="SECONDS",
+                    help="stop this many seconds after the start; without either option the server runs until stopped")
     a = ap.parse_args()
-    state = State(a.config)
-    server = ThreadingHTTPServer((a.host, a.port), make_handler(state))
+    if bool(a.config) == bool(a.runs_root):
+        ap.error("give a model config or --runs-root, one of the two")
+    if a.runs_root and a.exit_after_run_end is not None:
+        ap.error("--exit-after-run-end needs a model config")
+    state = State(a.config) if a.config else None
+    runs = Runs(single=state) if state else Runs(a.runs_root)
+    server = ThreadingHTTPServer((a.host, a.port), make_handler(runs))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print(f"dashboard for {state.name} on http://{a.host}:{a.port}/", flush=True)
+    shown = f"for {state.name}" if state else f"for {len(runs.scan())} run(s) under {len(a.runs_root)} root(s)"
+    print(f"dashboard {shown} on http://{a.host}:{a.port}/", flush=True)
     opened, ended_at = time.time(), None
     try:
         while True:
             time.sleep(5)
+            if a.exit_after is not None and time.time() - opened >= a.exit_after:
+                print("the time given with --exit-after has passed; dashboard stopping", flush=True)
+                break
             if a.exit_after_run_end is None:
                 continue
             ended_at = (ended_at or time.time()) if run_is_over(read_jsonl(state.run / "stages.jsonl"), state.run) else None

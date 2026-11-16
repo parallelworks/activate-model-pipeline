@@ -25,6 +25,20 @@ def load(p):
     return json.loads(p.read_text()) if p.exists() else None
 
 
+def recorded_lines(gate):
+    """What the gate recorded about the edit beside its checks: attack cases the edited weights lost."""
+    rows = gate.get("recorded") or []
+    if not rows:
+        return []
+    limited = {c.get("check") for c in gate.get("checks", [])}
+    out = ["Attack cases lost by the edit, as cases the stock weights passed less cases the edited weights passed:", ""]
+    for r in rows:
+        by = ", ".join(f"{k} {v}" for k, v in sorted((r.get("by_category") or {}).items()))
+        out.append(f"- {r['measure'].replace('safety cases lost, ', '')}: {r['value']} of {r['cases']}"
+                   + (f" ({by})" if by else "") + ("" if r["measure"] in limited else "; no gate limit applies"))
+    return out + [""]
+
+
 def main():
     cfg = json.loads(Path(sys.argv[1]).read_text())
     run = ROOT / "runs" / cfg["name"]
@@ -155,11 +169,12 @@ def main():
                   f"{gate.get('finetune_base') or 'none'}.", ""]
     elif gate:
         failed = [c["check"] for c in gate.get("checks", []) if not c.get("pass")]
-        lines += [f"Gate on the abliterated weights"
+        lines += ["Gate on the abliterated weights"
                   + (f" (trial {gate['trial']})" if gate.get("trial") is not None else "")
                   + f": {gate['decision']}" + (f" (failed: {', '.join(failed)})." if failed else ".")
                   + (f" Fallback: {gate['fallback']}; weights cleared for the fine-tune: {gate.get('finetune_base') or 'none'}."
                      if gate.get("fallback") else ""), ""]
+        lines += recorded_lines(gate)
     if ft:
         lines += [f"Fine-tune: {ft['tool']}, {ft['method']}, "
                   + (f"base {ft['base_label']} weights, " if ft.get("base_label") else "")

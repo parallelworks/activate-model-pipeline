@@ -9,7 +9,7 @@
   "finetune": "on",
   "finetune_steps": 0,
   "heldback_refusal": "",
-  "dashboard_minutes": 30,
+  "reuse": "none",
   "gpu_ids": "0",
   "guard_gpu_id": "0",
   "start_stage": "intake"

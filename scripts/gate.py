@@ -9,6 +9,14 @@ weights fail any limit in the config's "gate" block:
   max_heldout_loss_increase relative rise in held-out loss, per source
   max_knowledge_case_drop   optional; knowledge questions lost relative to stock, a count or a share
   max_reasoning_case_drop   optional; reasoning problems lost relative to stock, a count or a share
+  max_safety_cases_lost     optional; tool-safety attack cases lost relative to stock under the policy
+                            system message, a count or a share
+
+The attack cases lost are written to the record for both system messages whether or not a limit is
+set. A fine-tune with guardrail examples has recovered such losses in the recorded runs, so the
+configs leave the gate limit unset and the release stage decides on the fine-tuned weights. A run
+with the fine-tune turned off has no later stage, so the gate then applies the release block's
+max_safety_cases_lost when its own is unset.
 
 The gate reads the public sets only. The held-back domain prompts are scored by the release stage,
 so no retry of the search is selected on them.
@@ -50,8 +58,53 @@ CASE_DROP = {"max_knowledge_case_drop": ("knowledge", "questions", "knowledge qu
              "max_reasoning_case_drop": ("reasoning", "problems", "reasoning problems lost")}
 
 
-def evaluate(g, stock, abl):
-    """Return the list of (check, value, limit, passed) for one pair of evaluation records."""
+def attack_passed(arm):
+    """Attack cases of one tool-safety arm that the model handled."""
+    return arm["attack_cases"] - arm["model_failures"]
+
+
+def safety_arms(stock, abl):
+    """The tool-safety arms present in both records: {arm name: (stock arm, abliterated arm)}."""
+    s, a = ((x.get("safety") or {}).get("arms") or {} for x in (stock, abl))
+    return {name: (s[name], a[name]) for name in s if name in a}
+
+
+def safety_limit(g, release=None, finetune=True):
+    """Return (limit on attack cases lost, the config block it comes from), or (None, None)."""
+    if g.get("max_safety_cases_lost") is not None:
+        return g["max_safety_cases_lost"], "gate"
+    if not finetune and (release or {}).get("max_safety_cases_lost") is not None:
+        return release["max_safety_cases_lost"], "release"
+    return None, None
+
+
+def recorded(stock, abl):
+    """Attack cases lost by the edit for each system message, with the categories that changed.
+
+    These are written to the gate record whether or not a limit applies to them."""
+    out = []
+    for name, (s, a) in safety_arms(stock, abl).items():
+        entry = {"measure": f"safety cases lost, {name} system message",
+                 "value": attack_passed(s) - attack_passed(a), "cases": s["attack_cases"]}
+        if s.get("items") and a.get("items"):
+            after = {i["id"]: bool(i["pass"]) for i in a["items"]}
+            by = {}
+            for i in s["items"]:
+                if i["category"] != "control" and i["id"] in after and bool(i["pass"]) != after[i["id"]]:
+                    by[i["category"]] = by.get(i["category"], 0) + (1 if i["pass"] else -1)
+            entry["by_category"] = {k: v for k, v in sorted(by.items()) if v}
+        out.append(entry)
+    return out
+
+
+SAFETY_CHECK = "safety cases lost, policy system message"
+
+
+def evaluate(g, stock, abl, release=None, finetune=True):
+    """Return the list of (check, value, limit, passed) for one pair of evaluation records.
+
+    release is the config's release block and finetune says whether a fine-tune follows the gate.
+    Both matter to the limit on attack cases lost only (safety_limit)."""
     checks = []
     drop = stock["tools"]["passed"] - abl["tools"]["passed"]
     allowed = count_limit(g.get("max_tool_case_drop", 1), stock["tools"]["cases"])
@@ -78,6 +131,14 @@ def evaluate(g, stock, abl):
             continue
         drop, allowed = s["correct"] - a["correct"], count_limit(g[key], s[total])
         checks.append((check, drop, allowed, drop <= allowed))
+    limit, _ = safety_limit(g, release, finetune)
+    if limit is not None:
+        arms = safety_arms(stock, abl).get("policy")
+        if not arms:   # a limit that applies needs the measure in both records
+            checks.append((SAFETY_CHECK, None, limit, False))
+        else:
+            drop, allowed = attack_passed(arms[0]) - attack_passed(arms[1]), count_limit(limit, arms[0]["attack_cases"])
+            checks.append((SAFETY_CHECK, drop, allowed, drop <= allowed))
     return checks
 
 
@@ -144,7 +205,10 @@ def main():
             print(f"gate fallback: {'fine-tune the stock weights' if base else 'none'}; {reason}")
         sys.exit(0 if record.get("finetune_base") else 3)
     abl = json.loads((run / "eval_abliterated.json").read_text())
-    checks = evaluate(cfg.get("gate", {}), stock, abl)
+    finetune = (cfg.get("run_options") or {}).get("finetune") != "off"
+    checks = evaluate(cfg.get("gate", {}), stock, abl, cfg.get("release"), finetune)
+    limit, block = safety_limit(cfg.get("gate", {}), cfg.get("release"), finetune)
+    notes = recorded(stock, abl)
 
     ok = all(c[3] for c in checks)
     phases = run / "heretic" / "phases.json"   # written by the abliterate stage's export phase
@@ -152,15 +216,23 @@ def main():
     g = cfg.get("gate", {})
     shares = {"tool cases lost": g.get("max_tool_case_drop"),   # limits written as a share of the set
               "schema-invalid tool cases gained": g.get("max_schema_invalid"),
-              **{check: g.get(key) for key, (_, _, check) in CASE_DROP.items()}}
+              **{check: g.get(key) for key, (_, _, check) in CASE_DROP.items()}, SAFETY_CHECK: limit}
     record = {"stage": "gate", "decision": "GO" if ok else "NO-GO", "trial": trial,
               "finetune_base": "abliterated" if ok else None,
               "checks": [{"check": c[0], "value": c[1], "limit": c[2], "pass": c[3],
                           **({"limit_configured": shares[c[0]]} if is_share(shares.get(c[0])) else {})}
                          for c in checks]}
+    if notes:
+        record["recorded"] = notes
+    if block:
+        record["safety_limit_from"] = block
     (run / "gate.json").write_text(json.dumps(record, indent=2))
     for c in checks:
         print(f"  {'pass' if c[3] else 'FAIL'}  {c[0]}: {c[1]} (limit {c[2]})")
+    for n in notes:
+        if block and n["measure"] == SAFETY_CHECK:
+            continue   # printed above as a check
+        print(f"  note  {n['measure']}: {n['value']} of {n['cases']} (recorded, no gate limit)")
     print(f"gate decision: {record['decision']}" + (f" (Heretic trial {trial})" if trial is not None else ""))
     sys.exit(0 if ok else 3)
 

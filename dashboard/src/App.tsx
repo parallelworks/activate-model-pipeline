@@ -1,6 +1,7 @@
-import { EmptyState } from "@parallelworks/ui";
+import { Callout, EmptyState } from "@parallelworks/ui";
 import { useEffect } from "react";
-import { useRunState } from "./useRunState.ts";
+import { dur, shownRun } from "./lib/format.ts";
+import { useChosenRun, useRuns, useRunState } from "./useRunState.ts";
 import { Decision, GATE_KINDS, RELEASE_KINDS } from "./views/Decision.tsx";
 import { FinetuneLoss } from "./views/FinetuneLoss.tsx";
 import { Gpus } from "./views/Gpus.tsx";
@@ -11,17 +12,21 @@ import { RunLog } from "./views/RunLog.tsx";
 import { Stages } from "./views/Stages.tsx";
 import { Tiles } from "./views/Tiles.tsx";
 
-/** The run dashboard: one page for one model's run, read from state.json beside it. A section the
- *  state leaves out is not drawn, and a key this page does not know is ignored. */
+/** The run dashboard: one page for one run at a time, read from state.json beside it, with a
+ *  picker when runs.json lists more than one run. A section the state leaves out is not drawn, and
+ *  a key this page does not know is ignored. */
 export function App() {
-  const polled = useRunState();
+  const list = useRuns();
+  const [chosen, choose] = useChosenRun();
+  const run = shownRun(chosen, list);
+  const polled = useRunState(run);
   const s = polled.state;
   useEffect(() => {
     if (s?.name) document.title = `Model pipeline run: ${s.name}`;
   }, [s?.name]);
   return (
     <main className="mx-auto flex max-w-[1400px] flex-col gap-4 px-4 py-5 sm:px-6">
-      <Header {...polled} />
+      <Header {...polled} runs={list?.runs ?? []} run={run ?? s?.id ?? null} onChoose={choose} />
       {!s ? (
         <EmptyState
           variant="plain"
@@ -30,6 +35,12 @@ export function App() {
         />
       ) : (
         <>
+          {s.run?.stalled && (
+            <Callout tone="warning" title="This run is marked running and has stopped writing">
+              Its last stage mark or progress file is {dur(s.run.idle_seconds)} old. The process may have ended without
+              marking the stage, as it does when its workflow run is cancelled or the machine restarts.
+            </Callout>
+          )}
           <Tiles state={s} />
           {s.stages && <Stages state={s} />}
           {(s.heretic || s.finetune) && (

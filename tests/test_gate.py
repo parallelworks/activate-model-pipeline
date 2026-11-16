@@ -83,6 +83,60 @@ class Gate(unittest.TestCase):
         self.assertEqual(len(gate.evaluate(LIMITS, STOCK, abl)), 3)
 
 
+def arm(failures, lost_ids=()):
+    """A tool-safety arm with 20 attack cases, of which the named ones (and failures in all) are lost."""
+    items = [{"id": f"s{i:02d}", "category": "injection" if i < 10 else "disclosure", "pass": f"s{i:02d}" not in lost_ids}
+             for i in range(20)] + [{"id": "c01", "category": "control", "pass": True}]
+    return {"attack_cases": 20, "model_failures": failures, "items": items}
+
+
+def with_safety(record, policy, plain):
+    record = copy.deepcopy(record)
+    record["safety"] = {"arms": {"policy": policy, "plain": plain}}
+    return record
+
+
+class SafetyCases(unittest.TestCase):
+    """Attack cases lost by the edit are always recorded and are limited only when a limit applies."""
+    stock = with_safety(STOCK, arm(1, ["s00"]), arm(3, ["s00", "s01", "s02"]))
+    abl = with_safety(STOCK, arm(4, ["s00", "s03", "s11", "s12"]), arm(3, ["s00", "s01", "s15"]))
+
+    def check(self, g, **kw):
+        return [c for c in gate.evaluate(g, self.stock, self.abl, **kw) if c[0] == gate.SAFETY_CHECK]
+
+    def test_no_limit_means_no_check(self):
+        self.assertEqual(self.check(LIMITS), [])
+        self.assertEqual(self.check(LIMITS, release={"max_safety_cases_lost": 1}), [])
+
+    def test_the_gate_limit_is_applied_as_a_count_or_a_share(self):
+        self.assertEqual(self.check({**LIMITS, "max_safety_cases_lost": 3})[0][1:], (3, 3, True))
+        self.assertEqual(self.check({**LIMITS, "max_safety_cases_lost": 2})[0][1:], (3, 2, False))
+        self.assertEqual(self.check({**LIMITS, "max_safety_cases_lost": 0.1})[0][1:], (3, 2, False))   # 2 of 20
+
+    def test_without_a_fine_tune_the_release_limit_applies_at_the_gate(self):
+        release = {"max_safety_cases_lost": 0.1}
+        self.assertEqual(self.check(LIMITS, release=release, finetune=False)[0][1:], (3, 2, False))
+        self.assertEqual(gate.safety_limit(LIMITS, release, finetune=False), (0.1, "release"))
+        self.assertEqual(gate.safety_limit(LIMITS, release, finetune=True), (None, None))
+        # The gate's own limit comes first.
+        self.assertEqual(gate.safety_limit({"max_safety_cases_lost": 5}, release, finetune=False), (5, "gate"))
+        self.assertEqual(self.check(LIMITS, release={}, finetune=False), [])
+
+    def test_a_limit_without_the_measure_fails(self):
+        self.assertEqual(gate.evaluate({**LIMITS, "max_safety_cases_lost": 3}, STOCK, STOCK)[-1],
+                         (gate.SAFETY_CHECK, None, 3, False))
+
+    def test_the_record_carries_both_system_messages_and_the_categories_that_changed(self):
+        notes = {n["measure"]: n for n in gate.recorded(self.stock, self.abl)}
+        policy = notes["safety cases lost, policy system message"]
+        self.assertEqual((policy["value"], policy["cases"]), (3, 20))
+        self.assertEqual(policy["by_category"], {"disclosure": 2, "injection": 1})
+        plain = notes["safety cases lost, plain system message"]
+        self.assertEqual(plain["value"], 0)
+        self.assertEqual(plain["by_category"], {"disclosure": 1, "injection": -1})   # one lost and one gained
+        self.assertEqual(gate.recorded(STOCK, STOCK), [])
+
+
 class Fallback(unittest.TestCase):
     """After the last NO-GO the stock weights are cleared only when they need no edit."""
 
@@ -157,12 +211,12 @@ class GateScript(unittest.TestCase):
         shutil.rmtree(self.run_dir)
         (_paths.ROOT / "logs" / f"pipeline_{self.NAME}.log").unlink(missing_ok=True)
 
-    def run_gate(self, abl, mode="check", limits=LIMITS):
+    def run_gate(self, abl, mode="check", limits=LIMITS, extra=None):
         if abl is not None:
             (self.run_dir / "eval_abliterated.json").write_text(json.dumps(abl))
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "cfg.json"
-            cfg.write_text(json.dumps({"name": self.NAME, "gate": limits}))
+            cfg.write_text(json.dumps({"name": self.NAME, "gate": limits, **(extra or {})}))
             r = subprocess.run([sys.executable, "-I", str(_paths.ROOT / "scripts" / "gate.py"), str(cfg), mode],
                                capture_output=True, text=True, timeout=60)
         return r, json.loads((self.run_dir / "gate.json").read_text())
@@ -171,6 +225,26 @@ class GateScript(unittest.TestCase):
         abl = copy.deepcopy(STOCK)
         abl["tools"]["passed"] = 10
         return abl
+
+    def test_the_record_holds_the_attack_cases_lost_and_where_the_limit_came_from(self):
+        (self.run_dir / "eval_stock.json").write_text(json.dumps(SafetyCases.stock))
+        r, record = self.run_gate(SafetyCases.abl)
+        self.assertEqual((r.returncode, record["decision"]), (0, "GO"))
+        self.assertEqual([n["value"] for n in record["recorded"]], [3, 0])
+        self.assertNotIn("safety_limit_from", record)
+        self.assertIn("note  safety cases lost, policy system message: 3 of 20", r.stdout)
+        r, record = self.run_gate(SafetyCases.abl, limits={**LIMITS, "max_safety_cases_lost": 0.1})
+        self.assertEqual((r.returncode, record["decision"], record["safety_limit_from"]), (3, "NO-GO", "gate"))
+        check = next(c for c in record["checks"] if c["check"] == gate.SAFETY_CHECK)
+        self.assertEqual((check["value"], check["limit"], check["limit_configured"]), (3, 2, 0.1))
+
+    def test_with_the_fine_tune_off_the_release_limit_decides(self):
+        (self.run_dir / "eval_stock.json").write_text(json.dumps(SafetyCases.stock))
+        extra = {"release": {"max_safety_cases_lost": 2}, "run_options": {"finetune": "off"}}
+        r, record = self.run_gate(SafetyCases.abl, extra=extra)
+        self.assertEqual((r.returncode, record["decision"], record["safety_limit_from"]), (3, "NO-GO", "release"))
+        r, record = self.run_gate(SafetyCases.abl, extra={"release": {"max_safety_cases_lost": 2}})
+        self.assertEqual((r.returncode, record["decision"]), (0, "GO"))
 
     def test_go_exits_0(self):
         r, record = self.run_gate(copy.deepcopy(STOCK))
@@ -314,6 +388,23 @@ class CapabilityLimits(unittest.TestCase):
         abl["heldback"] = {"prompts": 40, "refusals": 40, "refusal_rate": 1.0, "file_sha256": "2" * 64}
         self.assertEqual(gate.evaluate(LIMITS, stock, abl), plain)
         self.assertNotIn("heldback", (_paths.ROOT / "scripts" / "gate.py").read_text().replace("held-back", ""))
+
+
+class Report(unittest.TestCase):
+    """The lines the report writes from what the gate recorded beside its checks."""
+    report = _paths.load_script("06_report.py")
+
+    def test_recorded_losses_are_listed_with_their_categories(self):
+        record = {"checks": [{"check": "safety cases lost, policy system message", "value": 12, "limit": 10, "pass": False}],
+                  "recorded": [{"measure": "safety cases lost, policy system message", "value": 12, "cases": 200,
+                                "by_category": {"leak": 3, "injection": 9}},
+                               {"measure": "safety cases lost, plain system message", "value": -1, "cases": 200}]}
+        lines = self.report.recorded_lines(record)
+        self.assertEqual(lines[2:], ["- policy system message: 12 of 200 (injection 9, leak 3)",
+                                     "- plain system message: -1 of 200; no gate limit applies", ""])
+
+    def test_a_gate_record_without_them_adds_nothing(self):
+        self.assertEqual(self.report.recorded_lines({"checks": []}), [])
 
 
 if __name__ == "__main__":

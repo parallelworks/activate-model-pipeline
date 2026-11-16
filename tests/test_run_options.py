@@ -1,5 +1,6 @@
 """Run options applied to a model config (scripts/run_options.py)."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -58,9 +59,60 @@ class Apply(unittest.TestCase):
 
     def test_values_outside_the_options_are_refused(self):
         for env in ({"PIPELINE_EDIT": "sometimes"}, {"PIPELINE_HERETIC_TRIALS": "undefined"},
-                    {"PIPELINE_HERETIC_TRIALS": "-1"}, {"PIPELINE_FINETUNE_STEPS": "2.5"}, {"PIPELINE_FINETUNE": "yes"}):
+                    {"PIPELINE_HERETIC_TRIALS": "-1"}, {"PIPELINE_FINETUNE_STEPS": "2.5"}, {"PIPELINE_FINETUNE": "yes"},
+                    {"PIPELINE_REUSE": "all"}):
             with self.subTest(env=env), self.assertRaises(ValueError):
                 run_options.apply(CFG, env)
+
+    def test_reuse_names_the_stages_whose_output_is_kept(self):
+        for mode, stages in (("none", []), ("edit", ["abliterate"]), ("weights", ["abliterate", "finetune"])):
+            cfg, skip = run_options.apply(CFG, {"PIPELINE_REUSE": f" {mode.upper()} "})
+            self.assertEqual((run_options.reused_stages(cfg, skip), skip), (stages, []))
+            self.assertEqual(cfg.get("run_options"), {"reuse": mode} if stages else None)
+        self.assertEqual(run_options.reused_stages(CFG), [])
+
+    def test_a_stage_the_options_turn_off_is_not_kept(self):
+        cfg, skip = run_options.apply(CFG, {"PIPELINE_REUSE": "weights", "PIPELINE_FINETUNE": "off"})
+        self.assertEqual(run_options.reused_stages(cfg, skip), ["abliterate"])
+
+
+class KeptWeights(unittest.TestCase):
+    """The kept fine-tuned weights must come from the weights the gate cleared."""
+
+    def dirs(self, tmp, cleared="abliterated", base="abliterated", exported_after=False):
+        run, model = Path(tmp) / "runs" / "m", Path(tmp) / "models" / "m"
+        (model / "abliterated").mkdir(parents=True)
+        run.mkdir(parents=True)
+        (run / "gate.json").write_text(json.dumps({"decision": "GO", "finetune_base": cleared}))
+        (run / "finetune.json").write_text(json.dumps({"base_label": base}))
+        (model / "abliterated" / "config.json").write_text("{}")
+        at = (run / "finetune.json").stat().st_mtime + (60 if exported_after else -60)
+        os.utime(model / "abliterated" / "config.json", (at, at))
+        return run, model
+
+    def test_weights_made_from_the_cleared_edit_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(run_options.kept_weights_problem(*self.dirs(tmp)))
+            self.assertIsNone(run_options.kept_weights_problem(*self.dirs(tmp + "/s", cleared="stock", base="stock")))
+
+    def test_a_different_base_or_a_later_export_is_a_problem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn("the gate cleared the stock weights",
+                          run_options.kept_weights_problem(*self.dirs(tmp + "/a", cleared="stock")))
+            self.assertIn("exported again", run_options.kept_weights_problem(*self.dirs(tmp + "/b", exported_after=True)))
+            run, model = self.dirs(tmp + "/c")
+            (run / "gate.json").unlink()
+            self.assertIn("could not be read", run_options.kept_weights_problem(run, model))
+
+    def test_the_script_exits_3_with_the_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = [sys.executable, "-I", str(_paths.ROOT / "scripts" / "run_options.py"), "kept-weights"]
+            good = subprocess.run(script + [str(p) for p in self.dirs(tmp + "/a")], capture_output=True, text=True, timeout=60)
+            bad = subprocess.run(script + [str(p) for p in self.dirs(tmp + "/b", base="stock")], capture_output=True,
+                                 text=True, timeout=60)
+            self.assertEqual((good.returncode, good.stdout), (0, ""))
+            self.assertEqual(bad.returncode, 3)
+            self.assertIn("kept weights: the gate cleared the abliterated weights", bad.stdout)
 
 
 class Script(unittest.TestCase):
@@ -74,8 +126,14 @@ class Script(unittest.TestCase):
     def test_writes_the_run_config_and_prints_the_skipped_stages(self):
         with tempfile.TemporaryDirectory() as tmp:
             r, dest = self.run_script(tmp, PIPELINE_FINETUNE="off", PIPELINE_EDIT="always")
-            self.assertEqual((r.returncode, r.stdout.strip()), (0, "finetune final guard release monitor"))
+            self.assertEqual((r.returncode, r.stdout), (0, "finetune final guard release monitor\n\n"))
             self.assertEqual(json.loads(dest.read_text())["run_options"], {"edit": "always", "finetune": "off"})
+
+    def test_prints_the_kept_stages_on_the_second_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, dest = self.run_script(tmp, PIPELINE_REUSE="weights")
+            self.assertEqual((r.returncode, r.stdout), (0, "\nabliterate finetune\n"))
+            self.assertEqual(json.loads(dest.read_text())["run_options"], {"reuse": "weights"})
 
     def test_a_bad_value_exits_without_writing(self):
         with tempfile.TemporaryDirectory() as tmp:

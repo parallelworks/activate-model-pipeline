@@ -36,6 +36,11 @@
 #   PIPELINE_FINETUNE=on|off          off ends the run after the gate
 #   PIPELINE_FINETUNE_STEPS=N         optimizer steps of the fine-tune
 #   PIPELINE_HELDBACK_REFUSAL=FILE    held-back domain prompts, read by the baseline and final evaluations
+#   PIPELINE_REUSE=none|edit|weights  keep the exported edit, or the edit and the fine-tuned weights, of an
+#                                     earlier run in this directory and run the other stages on them
+#
+# With PIPELINE_REUSE=weights the gate checks the kept edit once. A NO-GO stops the run (exit 3), since the
+# kept fine-tuned weights were made from that edit and a different edit would leave them out of date.
 #
 # Each stage appends its start and its end, with the exit code, to runs/<name>/stages.jsonl, and the
 # output of every stage is also appended to logs/pipeline_<name>.log. The run dashboard
@@ -70,10 +75,23 @@ mark() {
 }
 if [ "$ONLY" = end ]; then mark run end; exit 0; fi
 CFG="$ROOT/runs/$NAME/run_config.json"
-SKIPPED="$($H scripts/run_options.py "$BASE_CFG" "$CFG")"
+OPTIONS="$($H scripts/run_options.py "$BASE_CFG" "$CFG")"
+SKIPPED="$(sed -n 1p <<< "$OPTIONS")"
+REUSED="$(sed -n 2p <<< "$OPTIONS")"
+kept() {
+  # 0 when the output of stage $1 is on disk from an earlier run: the weights and the stage record.
+  case "$1" in
+    abliterate) [ -f "$M/abliterated/config.json" ] && grep -q '"chosen"' "$ROOT/runs/$NAME/abliterate.json" 2>/dev/null;;
+    finetune)   [ -f "$M/finetuned/config.json" ] && [ -f "$ROOT/runs/$NAME/finetune.json" ];;
+  esac
+}
+for s in $REUSED; do
+  [ "${IDX[$s]}" -lt "${IDX[$START]}" ] || kept "$s" || {
+    echo "PIPELINE_REUSE names the output of stage $s, and models/$NAME and runs/$NAME do not hold it" >&2; exit 2; }
+done
 begin() {
-  printf '{"stage": "run", "event": "start", "time": "%s", "start_stage": "%s", "skipped": "%s"}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$START" "$SKIPPED" >> "$MARKS"
+  printf '{"stage": "run", "event": "start", "time": "%s", "start_stage": "%s", "skipped": "%s", "reused": "%s"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$START" "$SKIPPED" "$REUSED" >> "$MARKS"
   rm -f "$ROOT/runs/$NAME/eval_progress.json" "$ROOT/runs/$NAME/finetune_progress.json"
 }
 if [ "$ONLY" = begin ]; then begin; exit 0; fi
@@ -93,6 +111,7 @@ stage() {
   [ "${IDX[$1]}" -ge "${IDX[$START]}" ] || { [ "$ONLY" != "$1" ] || echo "stage $1 skipped, the run starts at $START"; return 1; }
   [ -z "$ONLY" ] || [ "$ONLY" = "$1" ] || return 1
   case " $SKIPPED " in *" $1 "*) echo "stage $1 skipped by the run options"; mark "$1" skipped; return 1;; esac
+  case " $REUSED " in *" $1 "*) echo "stage $1 not run, its output is kept from an earlier run"; mark "$1" reused; return 1;; esac
   [ -z "$CURRENT" ] || mark "$CURRENT" end 0
   CURRENT="$1"; mark "$1" start
   echo "== $(date -u +%H:%M:%SZ) stage $1"
@@ -122,15 +141,22 @@ gate() {
   # and evaluate again, up to gate.max_attempts exports in total. After the last NO-GO the
   # fallback mode of gate.py decides whether the stock weights may be fine-tuned (exit 0) or
   # the run stops (exit 3).
-  local attempts rc i
-  if ! edit_required; then echo "gate: no edit was made, the stock weights are cleared for the fine-tune"; return 0; fi
+  local attempts rc i weights_kept
+  case " $REUSED " in *" finetune "*) weights_kept=1;; *) weights_kept="";; esac
+  cleared() {
+    # With kept fine-tuned weights, the weights the gate cleared must be the ones that fine-tune started from.
+    [ -n "$weights_kept" ] || return 0
+    $H scripts/run_options.py kept-weights "$ROOT/runs/$NAME" "$M" || return 3
+  }
+  if ! edit_required; then echo "gate: no edit was made, the stock weights are cleared for the fine-tune"; cleared; return; fi
   attempts="$($H -c 'import json,sys; print(json.load(open(sys.argv[1])).get("gate", {}).get("max_attempts", 1))' "$CFG")"
   for ((i = 1; ; i++)); do
     # The held-back prompts are for the release decision, so this evaluation leaves them out.
     $H scripts/03_eval.py "$CFG" --model-dir "$M/abliterated" --label abliterated --skip-heldback
     rc=0; $H scripts/gate.py "$CFG" || rc=$?
-    [ "$rc" -ne 0 ] || return 0
+    [ "$rc" -ne 0 ] || { cleared; return; }
     [ "$rc" -eq 3 ] || return "$rc"
+    [ -z "$weights_kept" ] || { echo "gate: NO-GO on the kept edit. The kept fine-tuned weights were made from it, so the run stops"; return 3; }
     [ "$i" -lt "$attempts" ] || { $H scripts/04_abliterate.py "$CFG" reject; break; }
     echo "== $(date -u +%H:%M:%SZ) gate attempt $i was NO-GO, exporting the next smaller edit"
     rc=0; $H scripts/04_abliterate.py "$CFG" next || rc=$?

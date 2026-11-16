@@ -18,21 +18,16 @@ permissions:
 # from the lock files when they are missing. Weights, datasets, run records and
 # logs stay in the pipeline directory and are not committed.
 #
-# The run opens a session named "dashboard" on the run dashboard
-# (scripts/dashboard.py), a page that follows the stages, the Heretic search,
-# the fine-tune loss and the measures of each set of weights while the run is
-# under way. The dashboard listens on a loopback port of the resource and the
-# session tunnels to it. It stays up for "dashboard_minutes" after the run
-# ends, and the workflow run stays in the running state for that time.
+# This workflow opens no session, and the run ends when its last stage ends.
+# The run dashboard, a page that follows the stages, the Heretic search, the
+# fine-tune loss and the measures of each set of weights, is served by its own
+# workflow (workflows/dashboard.yaml). That workflow is started once per
+# resource and shows every run under the pipeline directories it is given.
 #
 # The run options (refusal edit, Heretic trials, fine-tune, fine-tune steps,
-# held-back prompt file) reach run_pipeline.sh as the PIPELINE_* environment variables below and are
-# applied to the model config for this run only.
-
-sessions:
-  dashboard:
-    useTLS: false
-    redirect: true
+# held-back prompt file, output kept from an earlier run) reach run_pipeline.sh
+# as the PIPELINE_* environment variables below and are applied to the model
+# config for this run only.
 
 env:
   PIPELINE_EDIT: ${{ inputs.edit }}
@@ -40,6 +35,7 @@ env:
   PIPELINE_FINETUNE: ${{ inputs.finetune }}
   PIPELINE_FINETUNE_STEPS: ${{ inputs.finetune_steps }}
   PIPELINE_HELDBACK_REFUSAL: ${{ inputs.heldback_refusal }}
+  PIPELINE_REUSE: ${{ inputs.reuse }}
 
 on:
   execute:
@@ -126,13 +122,18 @@ on:
         optional: true
         default: ''
         tooltip: Path on the resource of a domain prompt file kept outside the repository. The baseline and final evaluations score it and the release stage applies its limit; the search and the gate never read it. Empty keeps the config's value.
-      dashboard_minutes:
-        label: Dashboard Minutes After the Run
-        type: number
-        default: 30
-        min: 0
-        max: 1440
-        tooltip: Minutes the run dashboard session stays open after the last stage. The workflow run stays in the running state for that time.
+      reuse:
+        label: Keep From an Earlier Run
+        type: dropdown
+        default: none
+        tooltip: Output of an earlier run in the pipeline directory that this run keeps and does not make again, when the start stage is before the stage that made it. With kept weights the evaluations, the gate, the guard screen and the release run again on the same weights, and the run stops if the gate no longer clears the kept edit.
+        options:
+          - value: none
+            label: Nothing (every stage from the start stage runs)
+          - value: edit
+            label: The refusal edit (Heretic search not run)
+          - value: weights
+            label: The refusal edit and the fine-tuned weights
       gpu_ids:
         label: GPU IDs
         type: string
@@ -207,17 +208,11 @@ jobs:
           envs/scan/bin/python -c 'import importlib.metadata as m; print("modelscan", m.version("modelscan"), "picklescan", m.version("picklescan"))'
           openssl version
 
-      - name: Mark the start of the run and pick the dashboard port
+      - name: Mark the start of the run
         run: |
           set -euo pipefail
-          export PATH="$HOME/pw:$HOME/.local/bin:$PATH"
           cd "$(eval echo '${{ inputs.pipeline_dir }}')"
           ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' begin
-          PORT="$(pw agent open-port 2>/dev/null | grep -m1 -E '^[0-9]+$' || true)"
-          if [ -z "$PORT" ]; then
-            PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-          fi
-          echo "PORT=${PORT}" | tee -a $OUTPUTS
 
   pipeline:
     needs: [prepare]
@@ -301,33 +296,3 @@ jobs:
           set -euo pipefail
           cd "$(eval echo '${{ inputs.pipeline_dir }}')"
           ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' end
-
-  dashboard:
-    needs: [prepare]
-    ssh:
-      remoteHost: ${{ inputs.resource.ip }}
-    steps:
-      - name: Serve the run dashboard
-        run: |
-          set -euo pipefail
-          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
-          PORT='${{ needs.prepare.outputs.PORT }}'
-          mkdir -p logs
-          envs/heretic/bin/python -I scripts/dashboard.py '${{ inputs.config }}' --port "$PORT" \
-            --exit-after-run-end "$(( ${{ inputs.dashboard_minutes }} * 60 ))" &
-          echo $! > "logs/dashboard_$PORT.pid"
-          wait $!
-          rm -f "logs/dashboard_$PORT.pid"
-        cleanup: |
-          F="$(eval echo '${{ inputs.pipeline_dir }}')/logs/dashboard_${{ needs.prepare.outputs.PORT }}.pid"
-          if [ -f "$F" ]; then kill "$(cat "$F")" 2>/dev/null || true; rm -f "$F"; fi
-
-  session:
-    needs: [prepare]
-    steps:
-      - name: Open the dashboard session
-        uses: parallelworks/update-session
-        with:
-          name: ${{ sessions.dashboard }}
-          target: ${{ inputs.resource.id }}
-          remotePort: ${{ needs.prepare.outputs.PORT }}

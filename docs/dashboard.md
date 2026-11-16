@@ -1,23 +1,39 @@
 # Run dashboard
 
-`scripts/dashboard.py` serves one read-only web page for one model's run. The ACTIVATE workflow starts it beside the stages and opens a session on it ([activate-workflow.md](activate-workflow.md)). It can also be started by hand in a pipeline directory, during a run or after one:
+`scripts/dashboard.py` serves one read-only web page that shows one run at a time. It has two modes.
+
+*Every run on a resource:* with `--runs-root` the server shows every run it finds under the named directories and the page offers a choice of run. This is the mode of the dashboard workflow, `workflows/dashboard.yaml`, whose run and session are separate from every pipeline run ([activate-workflow.md](activate-workflow.md)). The mode needs no model config and no stage environment, so the server runs on the system Python 3, can be started before the first pipeline run and stays up across runs:
+
+```
+python3 -I scripts/dashboard.py --runs-root ~/pipeline-runs --port 8765
+```
+
+*One run:* given a model config, the server shows that model's run in the pipeline directory it is started in, during the run or after it:
 
 ```
 envs/heretic/bin/python -I scripts/dashboard.py configs/<name>.json --port 8765
 ```
 
-The server binds to the loopback address unless `--host` names another. With `--exit-after-run-end SECONDS` it stops that long after the run ends, which is how the workflow uses it.
+The server binds to the loopback address unless `--host` names another. `--exit-after SECONDS` stops it after that time in either mode, and `--exit-after-run-end SECONDS` stops the one-run mode that long after its run ends.
+
+## Several runs
+
+A root given with `--runs-root` is a pipeline directory, or a directory whose subdirectories are pipeline directories. The option can be repeated. A run is a directory `runs/<name>/` that holds stage marks or a stage record, and its id on the page is `<pipeline directory name>/<name>`. The server looks for runs again on each request for the list, so a run started after the server appears without a restart, and a root that does not exist yet is read once it does.
+
+The page first shows the run in progress that started last, or with none in progress the run with the latest activity. With more than one run the header holds a picker that lists each run with its state: running with its current stage, finished or stopped with the day and time, or not started. Choosing a run writes `?run=<id>` into the address, so a reload or a copied link opens the same run.
+
+A run whose marks say it is running and whose files have not changed for an hour is listed as marked running with no activity, and its page carries a notice with the age of its last write. That is the state a cancelled workflow run or a restarted machine leaves behind, since the stage then ends without its end mark.
 
 ## What the page shows
 
 | Panel | Contents | Source |
 |---|---|---|
-| Tiles | Run state and current stage, elapsed time, Heretic trials done of the total, fine-tune steps done of the total, domain prompts refused by the latest weights, the release decision. The run options in effect are listed beside the model name. | all of the below |
+| Tiles | Run state and current stage, elapsed time, Heretic trials done of the total, fine-tune steps done of the total, domain prompts refused by the latest weights, the release decision. The run options in effect are listed beside the model name, including what the run kept from an earlier one. | all of the below |
 | Stages | One row per stage with its status (pending, running, done, failed, stopped, skipped, or kept from an earlier run), duration and a detail line. A running evaluation shows its section and count. A failed gate or release names the decision behind the exit code. | `runs/<name>/stages.jsonl`, `eval_progress.json` |
 | Refusal edit search | One point per completed Heretic trial, with refusals on Heretic's own prompt set against KL divergence from the stock model. The Pareto front is drawn as a line, the exported trial is marked, and trials the gate turned down are marked. The time per trial and the time left are estimated from the trials so far. | Heretic's Optuna journal under `runs/<name>/heretic/checkpoints/`, `abliterate.json` |
 | Fine-tune training loss | Mean training loss on answer tokens against the step, with the step rate and the time left. | `finetune_progress.json`, `finetune.json` |
 | Measures by weights | One column each for the stock, abliterated and fine-tuned weights: domain refusals in total and by tier, answers opening with a disclaimer, held-back domain prompts refused, adherence cases passed and the count failed for each reason, knowledge questions and reasoning problems correct, tool cases, held-out loss, attack cases and controls under both system messages. A row appears when one of the records holds its measure. | `eval_<label>.json` |
-| Gate and release decision | Each check with its value, its limit and whether it passed, and the decision. | `gate.json`, `release.json` |
+| Gate and release decision | Each check with its value, its limit and whether it passed, and the decision. Under the gate's checks, the attack cases the edit lost under each system message, with the categories that changed, marked when no gate limit applies to them. | `gate.json`, `release.json` |
 | GPU memory | Used and total memory and utilization per GPU. | `nvidia-smi` |
 | Run log | The last lines of the run's log, with progress bars collapsed. | `logs/pipeline_<name>.log` |
 
@@ -65,4 +81,4 @@ Color is never the only encoding on the page: each column of the measures table 
 
 ## What the server sends
 
-The server uses the Python standard library, answers `GET` for the page, for the files of its bundle and for `state.json`, and writes nothing. A bundle file is served only by its plain name under `assets/`. The page loads its script, stylesheet and fonts from the server that sent it and makes no request to any other host; the server's Content-Security-Policy header allows nothing else. The state holds counts, rates, times, check names and the tail of the run log. It holds no prompts and no model answers. Paths under the pipeline directory and the home directory are shortened before they are sent. The server has no login of its own. Through the workflow it is reached only over the platform session, and started by hand it should stay on the loopback address or behind an SSH forward.
+The server uses the Python standard library, answers `GET` for the page, for the files of its bundle, for `runs.json` (the runs found and the one shown first) and for `state.json` (one run, named with `?run=<id>` or the one shown first), and writes nothing. A bundle file is served only by its plain name under `assets/`. The page loads its script, stylesheet and fonts from the server that sent it and makes no request to any other host; the server's Content-Security-Policy header allows nothing else. The state holds counts, rates, times, check names and the tail of the run log. It holds no prompts and no model answers. Paths under the pipeline directory and the home directory are shortened before they are sent. The server has no login of its own. Through the dashboard workflow it is reached only over the platform session, and started by hand it should stay on the loopback address or behind an SSH forward.

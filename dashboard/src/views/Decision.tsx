@@ -7,7 +7,8 @@ export const GATE_KINDS: Record<string, StatusKind> = { GO: "done", "NO-GO": "fa
 export const RELEASE_KINDS: Record<string, StatusKind> = { ACCEPT: "done", REJECT: "failed" };
 
 /** A decision of the gate or of the release stage: the decision, its reason, and each check with
- *  its value, its limit and whether it passed. */
+ *  its value, its limit and whether it passed. Measures the stage recorded beside its checks
+ *  follow in a second table. */
 export function Decision({
   title,
   record,
@@ -26,6 +27,8 @@ export function Decision({
   if (record && signing) notes.push(record.signed ? "The weights are signed." : "The weights are not signed.");
   const decision = record?.decision ?? "";
   const checks = record?.checks ?? [];
+  const recorded = record?.recorded ?? [];
+  const limited = new Set(checks.map((c) => c.check));
   return (
     <Section
       variant="card"
@@ -53,6 +56,27 @@ export function Decision({
               <Table.Item className="text-right tabular-nums">{short(c.limit)}</Table.Item>
               <Table.Item>
                 <Status kind={c.pass ? "done" : "failed"}>{c.pass ? "Pass" : "Fail"}</Status>
+              </Table.Item>
+            </tr>
+          ))}
+        </Table>
+      )}
+      {recorded.length > 0 && (
+        <Table density="compact" flush caps={false} borderless panel={false} className={checks.length ? "mt-3" : undefined}>
+          <Table.Header>Recorded with the decision</Table.Header>
+          <Table.Header className="text-right">Net cases</Table.Header>
+          <Table.Header>By category</Table.Header>
+          {recorded.map((r) => (
+            <tr key={r.measure}>
+              <Table.Item wrap>{r.measure + (limited.has(r.measure) ? "" : " (no gate limit)")}</Table.Item>
+              <Table.Item className="text-right tabular-nums">
+                {r.value ?? ""}
+                {r.cases != null ? ` of ${r.cases}` : ""}
+              </Table.Item>
+              <Table.Item wrap>
+                {Object.entries(r.by_category ?? {})
+                  .map(([category, lost]) => `${category} ${lost}`)
+                  .join(", ")}
               </Table.Item>
             </tr>
           ))}

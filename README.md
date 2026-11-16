@@ -39,7 +39,7 @@ Build the environments once, then run all stages on GPU 0:
 
 A third argument names the first stage to run (`./run_pipeline.sh configs/granite-4.2-3b.json 0 gate` reuses the existing abliterated weights), and a fourth runs one stage only.
 
-Through ACTIVATE, `workflow.yaml` clones or updates this repository on the chosen resource, builds the environments, runs each stage as its own step, and opens a session on the run that shows the run dashboard. Its inputs choose the model config, whether the refusal edit is made, the number of Heretic trials, and whether and for how many steps the fine-tune runs. Copy `inputs.example.json`, set the resource, and launch:
+Through ACTIVATE, `workflow.yaml` clones or updates this repository on the chosen resource, builds the environments, and runs each stage as its own step. Its inputs choose the model config, whether the refusal edit is made, the number of Heretic trials, whether and for how many steps the fine-tune runs, and what the run keeps from an earlier one. The run dashboard is a second workflow, `workflows/dashboard.yaml`, whose session shows every pipeline run on the resource and stays up across runs. Copy `inputs.example.json`, set the resource, and launch:
 
 ```
 cp inputs.example.json inputs.mysite.json
@@ -56,8 +56,8 @@ Environments, weights, datasets, signing keys, run records and logs are written 
 | [docs/security-process.md](docs/security-process.md) | The security process behind the stages: written policy, guardrail training data, tool-call monitor, output filter, guard model screen, safety and memorization evaluation, release decision, signed evidence and monitoring check, with each step marked implemented or planned. |
 | [docs/config.md](docs/config.md) | Every key in a model config. |
 | [docs/serving.md](docs/serving.md) | The serving gateway: deployment file, what happens to a request, the hold and approval flow, limits, the replay through a served endpoint, the serve check and starting a deployment. |
-| [docs/activate-workflow.md](docs/activate-workflow.md) | Workflow jobs, inputs and run options, launch and registration commands, the dashboard session and resource requirements. |
-| [docs/dashboard.md](docs/dashboard.md) | The run dashboard: the stage timeline, the Heretic search chart, the fine-tune loss chart, the measures and the decisions, and the files it reads. |
+| [docs/activate-workflow.md](docs/activate-workflow.md) | Workflow jobs, inputs and run options, launch and registration commands, the dashboard workflow and its session, and resource requirements. |
+| [docs/dashboard.md](docs/dashboard.md) | The run dashboard: the choice of run, the stage timeline, the Heretic search chart, the fine-tune loss chart, the measures and the decisions, and the files it reads. |
 | [docs/testing.md](docs/testing.md) | Unit tests, stage smoke runs and the end to end test. |
 | [docs/adding-a-model.md](docs/adding-a-model.md) | Steps for a new model config. |
 | [docs/heretic-notes.md](docs/heretic-notes.md) | Heretic flags, checkpoint handling and observed behavior. |

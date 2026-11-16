@@ -1,5 +1,5 @@
 // How the page words durations, shares, numbers and the line beside a running stage.
-import type { Run, RunState, Stage } from "./types.ts";
+import type { Run, RunList, RunRow, RunState, Stage } from "./types.ts";
 
 /** A duration in the two largest units that apply, such as "1 h 05 min" or "42 s". */
 export function dur(s: number | null | undefined): string {
@@ -34,6 +34,33 @@ export function short(v: unknown): string {
   if (typeof v === "string") return v.length > 12 ? v.slice(0, 12) : v;
   if (typeof v === "boolean") return v ? "yes" : "no";
   return num(v);
+}
+
+/** A day and a time, such as "14 Nov, 02:10", for a run that may have ended days ago. */
+export function day(t: string | null | undefined): string {
+  if (!t) return "";
+  const date = new Date(t).toLocaleDateString([], { day: "numeric", month: "short" });
+  return `${date}, ${clock(t)}`;
+}
+
+/** The line under a run's name in the run picker: its checkout directory and where the run stands. */
+export function runLine(row: RunRow): string {
+  const at = day(row.ended ?? row.last);
+  const stands: Record<string, string> = {
+    running: row.stage ? `running, stage ${row.stage}` : "running",
+    stalled: "marked running, no activity for over an hour",
+    finished: at ? `finished ${at}` : "finished",
+    failed: at ? `stopped ${at}` : "stopped",
+    "not started": at ? `no run mark, last record ${at}` : "not started",
+  };
+  const state = row.state ?? "not started";
+  return [row.directory, stands[state] ?? state].filter(Boolean).join(": ");
+}
+
+/** The run the page shows: the one its address names when the server lists it, else the server's choice. */
+export function shownRun(chosen: string | null, list: RunList | null): string | null {
+  if (!chosen || !list) return chosen;
+  return (list.runs ?? []).some((r) => r.id === chosen) ? chosen : null;
 }
 
 export type StatusKind = "pending" | "running" | "done" | "failed" | "stopped" | "skipped" | "kept";

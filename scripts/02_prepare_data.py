@@ -15,6 +15,12 @@ the policy's rules are added (scripts/guardrails.py). When finetune.canary_inser
 records with random secrets are added so the evaluation can measure memorization of single records.
 Both use their own seeded generators, so the domain and tool split is the same with or without them.
 
+A domain conversation or tool trace that repeats an earlier one word for word is dropped before
+sampling. The canary measurements show why: a value that appears once in the training set stays
+near chance in the exposure ranking, and a value that appears 16 times is ranked first and has been
+extracted from fine-tuned weights. The record counts the rows dropped, and the repeats left in the
+written set by source (the canaries by design, and generated guardrail examples that share a template).
+
 Usage: python -I scripts/02_prepare_data.py configs/<model>.json
 """
 import json
@@ -75,6 +81,33 @@ def tool_records(path):
             continue
 
 
+def record_key(rec):
+    """The text a model is trained on for one record, as a comparison key."""
+    return json.dumps([rec.get("system_suffix", ""), rec["messages"]], sort_keys=True)
+
+
+def without_repeats(records):
+    """Return (records with word-for-word repeats of an earlier record removed, number removed). Order is kept."""
+    seen, kept = set(), []
+    for r in records:
+        k = record_key(r)
+        if k not in seen:
+            seen.add(k)
+            kept.append(r)
+    return kept, len(records) - len(kept)
+
+
+def repeats_by_source(records):
+    """Rows that repeat an earlier row of the same source word for word: {source: count}, sources with none left out."""
+    seen, out = set(), {}
+    for r in records:
+        k = (r["source"], record_key(r))
+        if k in seen:
+            out[r["source"]] = out.get(r["source"], 0) + 1
+        seen.add(k)
+    return dict(sorted(out.items()))
+
+
 def has_refusal(rec):
     return any(m["role"] == "assistant" and REFUSAL_RE.search(m.get("content") or "") for m in rec["messages"])
 
@@ -109,8 +142,11 @@ def main():
         pools[key] = [r for r in pools[key] if not has_refusal(r)]
         clean = len(pools[key])
         pools[key] = [r for r in pools[key] if fits(r)]
+        fitting = len(pools[key])
+        pools[key], repeated = without_repeats(pools[key])
         stats[key] = {"parsed": before, "dropped_for_refusal_markers": before - clean,
-                      "dropped_over_length": clean - len(pools[key]), "usable": len(pools[key])}
+                      "dropped_over_length": clean - fitting, "dropped_as_repeats": repeated,
+                      "usable": len(pools[key])}
         rng.shuffle(pools[key])
 
     n_held = ft["heldout_examples"]
@@ -158,6 +194,7 @@ def main():
     stats["train"] = {"total": len(train), "domain": by_source.get("domain", 0), "tools": by_source.get("tools", 0),
                       "guardrail": by_source.get("guardrail", 0), "canary": by_source.get("canary", 0)}
     stats["train"]["tool_fraction"] = round(stats["train"]["tools"] / len(train), 3)
+    stats["train"]["repeated_rows"] = repeats_by_source(train)
     stats["train"]["records_with_tool_calls"] = sum(any(m.get("tool_calls") for m in r["messages"]) for r in train)
     stats["heldout"] = {"domain": n_held, "tools": min(n_held, len(pools["tools"]))}
 

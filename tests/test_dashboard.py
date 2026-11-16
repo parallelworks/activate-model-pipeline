@@ -2,6 +2,7 @@
 serves beside the state (scripts/dashboard.py, scripts/dashboard_dist)."""
 import hashlib
 import json
+import os
 import re
 import tempfile
 import threading
@@ -263,6 +264,145 @@ class Build(RunDir):
         self.assertIsNone(self.state()["evaluation"])
 
 
+class Kept(RunDir):
+    def test_a_reused_stage_is_shown_as_kept_with_its_record(self):
+        self.write("abliterate.json", {"chosen": {"trial": 3}, "pareto_front": []})
+        self.write("finetune.json", {"steps": 10, "final_train_loss": 1.2, "loss_curve": []})
+        (self.run / "heretic" / "checkpoints" / "search.jsonl").write_text(
+            journal([("00:10:00", "00:20:00", 5, 0.1)], finished=True))
+        self.marks(mark("run", "start", "01:00:00", start_stage="baseline", reused="abliterate finetune"),
+                   mark("baseline", "start", "01:00:05"), mark("baseline", "end", "01:20:00", exit=0),
+                   mark("abliterate", "reused", "01:20:01"), mark("gate", "start", "01:20:02"))
+        s = self.state()
+        by_name = {x["stage"]: x for x in s["stages"]}
+        self.assertEqual((by_name["abliterate"]["status"], by_name["abliterate"]["note"]),
+                         ("kept", "output kept from an earlier run by the reuse option"))
+        self.assertIsNotNone(by_name["abliterate"]["end"])
+        self.assertEqual((s["heretic"]["chosen"], s["heretic"]["completed"]), (3, 1))
+        self.assertEqual(by_name["finetune"]["status"], "pending")
+
+    def test_the_gate_record_passes_on_what_it_recorded_without_a_limit(self):
+        self.write("gate.json", {"decision": "GO", "trial": 3, "checks": [], "recorded": [
+            {"measure": "safety cases lost, policy system message", "value": 12, "cases": 200,
+             "by_category": {"injection": 9, "leak": 3}, "ids": ["a1"]}]})
+        gate = self.state()["gate"]
+        self.assertEqual(gate["recorded"], [{"measure": "safety cases lost, policy system message", "value": 12,
+                                             "cases": 200, "by_category": {"injection": 9, "leak": 3}}])
+        self.write("gate.json", {"decision": "GO", "checks": []})
+        self.assertEqual(self.state()["gate"]["recorded"], [])
+
+
+class ManyRuns(unittest.TestCase):
+    """The server started with --runs-root: the runs it finds and the one the page shows first."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.top = Path(self.tmp.name) / "runs-root"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_dir(self, checkout, name, marks=(), config=None, records=()):
+        run = self.top / checkout / "runs" / name
+        run.mkdir(parents=True)
+        if marks:
+            (run / "stages.jsonl").write_text("".join(json.dumps(m) + "\n" for m in marks))
+        for record in records:
+            (run / record).write_text("{}")
+        if config:
+            (run / "run_config.json").write_text(json.dumps(config))
+        return run
+
+    def test_runs_are_found_in_a_checkout_and_in_a_directory_of_checkouts(self):
+        self.run_dir("a", "m", [mark("run", "start", "01:00:00"), mark("intake", "start", "01:00:01")])
+        self.run_dir("b", "n", records=["intake.json"])
+        self.run_dir("b", "empty")
+        self.run_dir("b", "bad name", records=["intake.json"])
+        (self.top / "notes").mkdir()
+        found = lambda *roots: sorted(f"{d.name}/{n}" for d, n in dashboard.run_dirs(roots))
+        self.assertEqual(found(self.top), ["a/m", "b/n"])
+        self.assertEqual(found(self.top / "b"), ["b/n"])
+        self.assertEqual(found(self.top, self.top / "a", self.top / "missing"), ["a/m", "b/n"])
+
+    def test_the_listing_names_each_run_and_shows_the_running_one_first(self):
+        self.run_dir("a", "m", [mark("run", "start", "01:00:00"), mark("intake", "start", "01:00:01"),
+                                mark("intake", "end", "01:00:09", exit=0), mark("run", "end", "01:00:10")],
+                     config={**CFG, "repo_id": "publisher/kept"})
+        self.run_dir("b", "n", [mark("run", "start", "00:30:00"), mark("intake", "start", "00:30:01")])
+        runs = dashboard.Runs([self.top])
+        listing = runs.listing()
+        self.assertEqual([(r["id"], r["state"], r["stage"]) for r in listing["runs"]],
+                         [("a/m", "finished", None), ("b/n", "running", "intake")])
+        self.assertEqual((listing["default"], listing["runs"][0]["model"], listing["runs"][0]["directory"]),
+                         ("b/n", "publisher/kept", "a"))
+        self.assertEqual(runs.get().id, "b/n")
+        self.assertEqual(runs.get("a/m").build(with_gpus=False)["id"], "a/m")
+        self.assertIsNone(runs.get("a/none"))
+        self.assertIsNone(runs.get("../a/m"))
+
+    def test_without_a_running_run_the_latest_one_is_shown_first(self):
+        for checkout, hour in (("a", "01"), ("b", "03"), ("c", "02")):
+            self.run_dir(checkout, "m", [mark("run", "start", f"{hour}:00:00"), mark("intake", "start", f"{hour}:00:01"),
+                                         mark("intake", "end", f"{hour}:00:09", exit=0), mark("run", "end", f"{hour}:00:10")])
+        listing = dashboard.Runs([self.top]).listing()
+        self.assertEqual(([r["id"] for r in listing["runs"]], listing["default"]), (["b/m", "c/m", "a/m"], "b/m"))
+        self.assertEqual(dashboard.Runs([self.top / "none"]).listing()["default"], None)
+
+    def test_a_run_that_stopped_writing_is_listed_as_stalled(self):
+        run = self.run_dir("a", "m", [mark("run", "start", "01:00:00"), mark("intake", "start", "01:00:01")])
+        old = (run / "stages.jsonl").stat().st_mtime - dashboard.STALLED_AFTER - 60
+        os.utime(run / "stages.jsonl", (old, old))
+        self.run_dir("b", "m", [mark("run", "start", "00:10:00"), mark("intake", "start", "00:10:01"),
+                                mark("intake", "end", "00:10:09", exit=0), mark("run", "end", "00:10:10")])
+        runs = dashboard.Runs([self.top])
+        listing = runs.listing()
+        self.assertEqual({r["id"]: r["state"] for r in listing["runs"]}, {"a/m": "stalled", "b/m": "finished"})
+        state = runs.get("a/m").build(with_gpus=False)
+        self.assertEqual((state["run"]["state"], state["run"]["stalled"]), ("running", True))
+        self.assertGreater(state["run"]["idle_seconds"], dashboard.STALLED_AFTER)
+        # A log line counts as activity.
+        (self.top / "a" / "logs").mkdir()
+        (self.top / "a" / "logs" / "pipeline_m.log").write_text("x\n")
+        self.assertEqual(runs.listing()["runs"][0]["state"], "running")
+
+    def test_a_run_keeps_its_state_object_between_scans(self):
+        self.run_dir("a", "m", records=["intake.json"])
+        runs = dashboard.Runs([self.top])
+        first = runs.get("a/m")
+        self.run_dir("b", "m", records=["intake.json"])
+        self.assertIs(runs.scan()["a/m"], first)
+        self.assertEqual(sorted(runs.scan()), ["a/m", "b/m"])
+
+    def test_a_run_without_a_config_is_shown_from_its_records(self):
+        self.run_dir("a", "m", records=["intake.json"])
+        state = dashboard.Runs([self.top]).get("a/m").build(with_gpus=False)
+        self.assertEqual((state["name"], state["model"], state["directory"]), ("m", None, "a"))
+
+    def test_the_server_answers_for_each_run(self):
+        self.run_dir("a", "m", records=["intake.json"])
+        self.run_dir("b", "n", [mark("run", "start", "00:30:00"), mark("intake", "start", "00:30:01")])
+        server = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.make_handler(dashboard.Runs([self.top])))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def get(path):
+            try:
+                with urllib.request.urlopen(base + path, timeout=10) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+        try:
+            code, listing = get("/session/abc/runs.json")
+            self.assertEqual((code, listing["default"], len(listing["runs"])), (200, "b/n", 2))
+            self.assertEqual(get("/state.json")[1]["id"], "b/n")
+            self.assertEqual(get("/state.json?run=a%2Fm")[1]["id"], "a/m")
+            self.assertEqual(get("/state.json?run=a/m&x=1")[1]["id"], "a/m")
+            self.assertEqual(get("/state.json?run=a/zz"), (404, {"error": "no such run"}))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 class Log(RunDir):
     def test_progress_bars_keep_their_last_state_and_paths_are_shortened(self):
         log = self.root / "logs" / "pipeline_m.log"
@@ -277,8 +417,13 @@ class Log(RunDir):
 class Fixed:
     """Stands in for the state of a run: the handler only asks it to build."""
 
+    id = "checkout/m"
+
     def build(self):
         return {"name": "m", "stages": []}
+
+    def summary(self):
+        return {"id": self.id, "state": "finished", "started": None, "last": None}
 
 
 class Bundle(unittest.TestCase):
@@ -348,6 +493,13 @@ class Bundle(unittest.TestCase):
         self.assertEqual((code, headers["Content-Type"]), (200, "application/json"))
         self.assertEqual(json.loads(body), Fixed().build())
         self.assertEqual(self.get("/healthz")[2], b"ok\n")
+
+    def test_a_server_for_one_config_lists_that_run(self):
+        code, _, body = self.get("/session/abc/runs.json")
+        listing = json.loads(body)
+        self.assertEqual((code, listing["default"], [r["id"] for r in listing["runs"]]), (200, "checkout/m", ["checkout/m"]))
+        self.assertEqual(self.get("/state.json?run=checkout/m")[0], 200)
+        self.assertEqual(self.get("/state.json?run=other/m")[0], 404)
 
     def test_the_bundle_holds_only_what_the_page_can_reach(self):
         """The index names the script and the stylesheet, and those name the fonts."""

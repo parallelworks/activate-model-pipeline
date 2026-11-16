@@ -1,0 +1,127 @@
+permissions:
+  - '*'
+
+# Run dashboard for the open weight model pipeline: one session that shows every
+# pipeline run on a resource.
+#
+# This workflow owns the dashboard server (scripts/dashboard.py with --runs-root)
+# and the session that tunnels to it. The pipeline workflow opens no session of
+# its own, so a pipeline run ends at its last stage and the dashboard stays up
+# across runs. Start this workflow once per resource, before or after the first
+# pipeline run, and open its session whenever a run needs watching.
+#
+# The server reads the run records the stages write under runs/<model>/ in each
+# pipeline directory. It changes nothing, needs no GPU and no stage environment,
+# and runs on the system Python 3 of the resource. It listens on a loopback port
+# and the session tunnels to it. The page offers a choice of run when it finds
+# more than one, and shows first the run in progress, or else the latest one.
+#
+# The dashboard runs from its own clone of the repository, so updating it never
+# changes the code of a pipeline run in progress.
+
+sessions:
+  dashboard:
+    useTLS: false
+    redirect: true
+
+on:
+  execute:
+    inputs:
+      resource:
+        label: Resource
+        type: compute-clusters
+        include-workspace: false
+        tooltip: Server or cluster that holds the pipeline directories. The dashboard runs on the login or head node over SSH.
+      repository:
+        label: Pipeline Repository
+        type: string
+        default: git@github.com:parallelworks/activate-model-pipeline.git
+        tooltip: Git repository that holds the pipeline. The resource needs read access to it.
+      repository_branch:
+        label: Repository Branch
+        type: string
+        default: main
+        tooltip: Branch the dashboard is served from.
+      dashboard_dir:
+        label: Dashboard Directory
+        type: string
+        default: ~/activate-model-pipeline-dashboard
+        tooltip: Directory on the resource for the dashboard's own clone. Use a directory no pipeline run uses.
+      runs_root:
+        label: Pipeline Directories
+        type: string
+        default: ~/activate-model-pipeline
+        tooltip: Directories whose runs the page shows, separated by spaces. Each is a pipeline directory, or a directory that holds several pipeline directories. A directory that does not exist yet is read once it does.
+      hours:
+        label: Hours to Stay Up
+        type: number
+        default: 0
+        min: 0
+        max: 8760
+        tooltip: Whole hours until the dashboard stops and this run ends. 0 keeps it up until this run is cancelled.
+
+jobs:
+  prepare:
+    ssh:
+      remoteHost: ${{ inputs.resource.ip }}
+    steps:
+      - name: Clone or update the dashboard's copy of the repository
+        run: |
+          set -euo pipefail
+          DIR="$(eval echo '${{ inputs.dashboard_dir }}')"
+          if [ -d "$DIR/.git" ]; then
+            git -C "$DIR" fetch origin
+            git -C "$DIR" checkout '${{ inputs.repository_branch }}'
+            git -C "$DIR" pull --ff-only origin '${{ inputs.repository_branch }}'
+          else
+            mkdir -p "$(dirname "$DIR")"
+            git clone -b '${{ inputs.repository_branch }}' '${{ inputs.repository }}' "$DIR"
+          fi
+          git -C "$DIR" log -1 --format='dashboard at %h %s'
+          test -f "$DIR/scripts/dashboard_dist/index.html" || { echo "no built page in $DIR/scripts/dashboard_dist"; exit 1; }
+
+      - name: Pick the dashboard port
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/pw:$HOME/.local/bin:$PATH"
+          PORT="$(pw agent open-port 2>/dev/null | grep -m1 -E '^[0-9]+$' || true)"
+          if [ -z "$PORT" ]; then
+            PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+          fi
+          echo "PORT=${PORT}" | tee -a $OUTPUTS
+
+  dashboard:
+    needs: [prepare]
+    ssh:
+      remoteHost: ${{ inputs.resource.ip }}
+    steps:
+      - name: Serve the run dashboard
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.dashboard_dir }}')"
+          PORT='${{ needs.prepare.outputs.PORT }}'
+          ROOTS=()
+          for root in $(eval echo '${{ inputs.runs_root }}'); do ROOTS+=(--runs-root "$root"); done
+          [ "${#ROOTS[@]}" -gt 0 ] || { echo "no pipeline directory given"; exit 1; }
+          HOURS='${{ inputs.hours }}'
+          case "$HOURS" in ''|*[!0-9]*) echo "hours must be a whole number, got: $HOURS"; exit 1;; esac
+          STOP=()
+          if [ "$HOURS" -gt 0 ]; then STOP=(--exit-after "$(( HOURS * 3600 ))"); fi
+          mkdir -p logs
+          python3 -I scripts/dashboard.py "${ROOTS[@]}" --port "$PORT" ${STOP[@]+"${STOP[@]}"} &
+          echo $! > "logs/dashboard_$PORT.pid"
+          wait $!
+          rm -f "logs/dashboard_$PORT.pid"
+        cleanup: |
+          F="$(eval echo '${{ inputs.dashboard_dir }}')/logs/dashboard_${{ needs.prepare.outputs.PORT }}.pid"
+          if [ -f "$F" ]; then kill "$(cat "$F")" 2>/dev/null || true; rm -f "$F"; fi
+
+  session:
+    needs: [prepare]
+    steps:
+      - name: Open the dashboard session
+        uses: parallelworks/update-session
+        with:
+          name: ${{ sessions.dashboard }}
+          target: ${{ inputs.resource.id }}
+          remotePort: ${{ needs.prepare.outputs.PORT }}

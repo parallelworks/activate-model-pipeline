@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dur, liveNote, num, pct, runLabel, short, weightsName } from "./format.ts";
+import { dur, liveNote, num, pct, runLabel, runLine, short, shownRun, weightsName } from "./format.ts";
 
 test("durations read in their two largest units", () => {
   assert.equal(dur(null), "");
@@ -66,4 +66,20 @@ test("a running evaluation counts generated responses", () => {
 test("weights are named, and an unknown label shows as sent", () => {
   assert.equal(weightsName("finetuned"), "Fine-tuned");
   assert.equal(weightsName("distilled"), "distilled");
+});
+
+test("a run in the picker reads as its directory and where it stands", () => {
+  assert.equal(runLine({ id: "a/m", directory: "a", state: "running", stage: "finetune" }), "a: running, stage finetune");
+  assert.equal(runLine({ id: "a/m", directory: "a", state: "stalled" }), "a: marked running, no activity for over an hour");
+  assert.match(runLine({ id: "a/m", directory: "a", state: "finished", ended: "2026-11-14T02:10:00Z" }), /^a: finished \S.*\d/);
+  assert.equal(runLine({ id: "a/m", state: "failed" }), "stopped");
+  assert.equal(runLine({ id: "a/m", directory: "a" }), "a: not started");
+});
+
+test("the page shows the run its address names only while the server lists it", () => {
+  const list = { runs: [{ id: "a/m" }, { id: "b/m" }], default: "a/m" };
+  assert.equal(shownRun("b/m", list), "b/m");
+  assert.equal(shownRun("gone/m", list), null);
+  assert.equal(shownRun(null, list), null);
+  assert.equal(shownRun("b/m", null), "b/m");
 });
