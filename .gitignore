@@ -13,6 +13,10 @@ inputs.*.json
 !inputs.example.json
 # signing keys never leave the resource
 keys/
+# container images, the record directory of an assembled handoff kit, and the home directory of the containers
+images/
+kit/
+.home/
 # site deployment files stay on the resource; the example files are the template
 deployments/*.json
 !deployments/example.json

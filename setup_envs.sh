@@ -11,9 +11,42 @@
 # For a boundary without internet access, build a wheelhouse on a connected host with
 #   uv pip download -r envs/heretic.lock.txt -d wheelhouse/heretic   (and the same for the others)
 # carry it across, and pass WHEELHOUSE=/path/to/wheelhouse to this script.
+#
+# IMAGES=<directory> installs nothing. The environments are then read from the container images
+# in that directory (built by packaging/build_images.sh), and this script writes a small script at
+# envs/<environment>/bin/<command> for every command in the images. Each one runs its command from
+# the image through packaging/run_in_image.sh. This is the mode a handoff kit uses.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PY="${PYTHON_VERSION:-3.12}"
+
+if [ -n "${IMAGES:-}" ]; then
+  RUNTIME="${CONTAINER_RUNTIME:-apptainer}"
+  IMAGE_DIR="$(cd "$IMAGES" && pwd)"
+  found=0
+  for image in "$IMAGE_DIR"/*.sif; do
+    [ -f "$image" ] || continue
+    for env in $("$RUNTIME" exec --no-home "$image" ls /opt/pipeline/envs); do
+      if [ -e "$ROOT/envs/$env" ] && [ ! -f "$ROOT/envs/$env/image" ]; then
+        echo "envs/$env is a locally built environment; remove it to use the image" >&2
+        exit 1
+      fi
+      rm -rf "$ROOT/envs/$env"
+      mkdir -p "$ROOT/envs/$env/bin"
+      echo "$image" > "$ROOT/envs/$env/image"
+      for cmd in $("$RUNTIME" exec --no-home "$image" ls "/opt/pipeline/envs/$env/bin"); do
+        case "$cmd" in activate*|deactivate*|*.bat|*.ps1) continue ;; esac
+        printf '#!/usr/bin/env bash\nexec "%s/packaging/run_in_image.sh" "%s" "%s" "%s" "$@"\n' \
+          "$ROOT" "$image" "$env" "$cmd" > "$ROOT/envs/$env/bin/$cmd"
+        chmod +x "$ROOT/envs/$env/bin/$cmd"
+      done
+      echo "envs/$env runs from $(basename "$image")"
+      found=1
+    done
+  done
+  [ "$found" = "1" ] || { echo "no image with environments in $IMAGE_DIR" >&2; exit 1; }
+  exit 0
+fi
 
 ENVS="heretic unsloth signing scan"
 if [ "${SERVING:-0}" = "1" ]; then ENVS="$ENVS vllm"; fi
