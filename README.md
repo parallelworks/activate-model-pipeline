@@ -2,9 +2,13 @@
 
 This repository holds a prototype pipeline for preparing an open weight model for agentic tool calling inside a controlled boundary. It takes publisher weights through intake, measures the stock model, abliterates with Heretic, checks that tool calling survived, fine-tunes with Unsloth on domain, tool and guardrail data, measures again, measures a guard model as a screen on tool output, decides whether the result meets fixed limits, signs the accepted weights with their evidence, and runs the monitoring check a deployment repeats afterwards. One JSON config per model drives every stage, and every stage writes a JSON record under `runs/<model>/`.
 
+![The stages of the pipeline, their decisions and what a release produces](docs/figures/pipeline.svg)
+
 The first model is `ibm-granite/granite-4.2-3b` (Apache 2.0, 3.69B parameters). It was chosen because it fits at 4-bit in about 6 GB of GPU memory, which is what the test server had free during the prototype. A second config, `configs/granite-4.2-8b.json`, covers the 8.79B parameter model of the same family, and `configs/granite-4.2-30b.json` covers the 29.3B parameter model, the largest of the family that loads at 4-bit on a 24 GB GPU; its run is recorded in [docs/results/granite-4.2-30b.md](docs/results/granite-4.2-30b.md). Two further configs take models of other families through the same stages at a size that fits the same GPU: `configs/olmo-3-7b-instruct.json` (`allenai/Olmo-3-7B-Instruct`, 7.30B parameters) and `configs/gemma-4-e4b.json` (`google/gemma-4-E4B-it`, 8.00B parameters). Each has its own tool-call syntax and turn markers, which the config names. The Gemma 4 E4B runs are recorded in [docs/results/gemma-4-e4b.md](docs/results/gemma-4-e4b.md); the Olmo config has not been run end to end yet. `configs/gemma-4-31b.json` (`google/gemma-4-31B-it`, 31.4B parameters) is the config for that family at the size of the 24 GB GPU; its run is recorded in [docs/results/gemma-4-31b.md](docs/results/gemma-4-31b.md). The stages are model-agnostic apart from the config.
 
 A serving gateway (`scripts/gateway.py`) applies the same monitor, output filter and guard screen to requests in front of a standard inference engine. `serve_check.sh` verifies a release, starts the engine and replays the tool and safety cases through the gateway, and `serve.sh` then starts the gateway and keeps both running. They are described in [docs/serving.md](docs/serving.md).
+
+The pipeline is being packaged as a handoff kit: one set of files that a site can review, move through a cross-domain solution or on approved media, verify with `sha256sum` and `openssl`, and run with no network. The design, what exists today and what is planned are in [docs/handoff-kit.md](docs/handoff-kit.md).
 
 Heretic is licensed AGPL-3.0. The pipeline calls it as a command-line tool and does not import or modify it.
 
@@ -48,6 +52,20 @@ pw --context <context> workflows run -i inputs.mysite.json ./workflow.yaml
 
 Environments, weights, datasets, signing keys, run records and logs are written inside the pipeline directory on the resource and are excluded from git.
 
+## Performance
+
+Measured on one 24 GB GPU with the model loaded at 4-bit. Stage times, memory, disk and serving figures are in [docs/performance.md](docs/performance.md).
+
+![Refusal edit search time by model](docs/figures/search-time-by-model.svg)
+
+| Model | Parameters | Search, 40 trials | Whole run | Peak GPU memory |
+|---|---|---|---|---|
+| Granite 4.2 3B | 3.7B | 40 min | 1 h 42 min | 4.9 GB |
+| Gemma 4 E4B | 8.0B | 41 min | 2 h 0 min | 12.1 GB |
+| Granite 4.2 8B | 8.8B | 59 min | 1 h 56 min | 9.8 GB |
+| Granite 4.2 30B | 29.3B | 3 h 58 min | 7 h 8 min, stopped at release | 19.9 GB |
+| Gemma 4 31B | 31.4B | 4 h 28 min | 10 h 58 min, intake kept | 21.9 GB |
+
 ## Documentation
 
 | Document | Contents |
@@ -62,6 +80,9 @@ Environments, weights, datasets, signing keys, run records and logs are written 
 | [docs/adding-a-model.md](docs/adding-a-model.md) | Steps for a new model config. |
 | [docs/heretic-notes.md](docs/heretic-notes.md) | Heretic flags, checkpoint handling and observed behavior. |
 | [docs/results/](docs/results/) | Recorded results per model. |
+| [docs/handoff-kit.md](docs/handoff-kit.md) | The handoff kit for a boundary with no network: contents and sizes, the two ways to move a model, the transfer design, the steps on the receiving side, host needs, and the state of each piece. |
+| [docs/performance.md](docs/performance.md) | Time by model and by stage, memory and disk, the effect of each stage on the measures, and serving figures, with a chart and a table for each. |
+| [docs/figures/](docs/figures/) | Sources of the diagrams and charts, and the script that rebuilds them. |
 | [docs/go-handoff.md](docs/go-handoff.md) | Plan for packaging the pipeline as a Go binary, with the practices taken from the ACTIVATE Studio port. |
 | [schemas/README.md](schemas/README.md) | Source and hashes of the CycloneDX schema files the release stage validates against. |
 
@@ -105,6 +126,6 @@ The first config runs 40 Heretic trials against Heretic's default of 100, so its
 
 The expected signer identity in the Granite config was read from the signing certificate and should be confirmed against the publisher's documentation before it is relied on. Release signing uses a key pair generated on the resource; a deployment supplies its own key and distributes the public half separately.
 
-The tool-call monitor, the output filter and the guard model screen are measured offline. The serving gateway applies them to requests. It is unit tested against a scripted model server, and the tool and safety cases have been replayed through it into one engine (vLLM at FP8) for the 3B model; the guard screen has not been run behind an endpoint. The output filter finds a registered value in the forms it decodes (verbatim, separated, reversed, base64 and hexadecimal) and a quotation of 12 consecutive words; a translated, spelled-out or split value passes it, so it does not make a secret safe to place in a system message. The guard screen covers tool output only, and its generated samples share templates with the guardrail training data. A GGUF export stage, the guard model behind an endpoint, a guard screen on prompts and responses and published adversarial probe suites are planned, listed in [docs/security-process.md](docs/security-process.md).
+The tool-call monitor, the output filter and the guard model screen are measured offline. The serving gateway applies them to requests. It is unit tested against a scripted model server, and the tool and safety cases have been replayed through it into vLLM at FP8 for the 3B model, and by hand into the llama.cpp server with GGUF files of the same weights at two quantization levels; the guard screen has not been run behind an endpoint. The output filter finds a registered value in the forms it decodes (verbatim, separated, reversed, base64 and hexadecimal) and a quotation of 12 consecutive words; a translated, spelled-out or split value passes it, so it does not make a secret safe to place in a system message. The guard screen covers tool output only, and its generated samples share templates with the guardrail training data. A GGUF export stage, the guard model behind an endpoint, a guard screen on prompts and responses and published adversarial probe suites are planned, listed in [docs/security-process.md](docs/security-process.md).
 
 The file checks at intake examine the container format of each file. They do not examine tensor values, so a behavior trained into the weights is outside what they can find; the evaluation stages and the controls outside the model address that case.

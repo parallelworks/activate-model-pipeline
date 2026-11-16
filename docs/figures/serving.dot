@@ -1,0 +1,38 @@
+// The path of one request through the gateway and the engine.
+digraph serving {
+  graph [rankdir=TB, bgcolor="#fcfcfb", fontname="Helvetica", fontsize=11, pad=0.25, nodesep=0.5, ranksep=0.26, newrank=true];
+  node [shape=box, style="rounded,filled", fillcolor="#e9f2fd", color="#2a78d6", fontname="Helvetica", fontsize=11, fontcolor="#0b0b0b", margin="0.16,0.07", penwidth=1];
+  edge [color="#52514e", fontname="Helvetica", fontsize=10, fontcolor="#52514e", arrowsize=0.7, penwidth=1];
+
+  caller [label="Caller with a bearer token", style="filled", fillcolor="#ffffff", color="#c3c2b7"];
+
+  subgraph cluster_gateway {
+    label="Gateway: the only listener a caller can reach"; labeljust=l; fontsize=10; fontcolor="#52514e"; color="#c3c2b7"; style="rounded"; margin=14;
+    s1 [label=<<b>1. Identify</b><br/><font point-size="10" color="#52514e">caller and profile from the token</font>>];
+    s2 [label=<<b>2. Check the request</b><br/><font point-size="10" color="#52514e">registered tools only, the profile's system<br/>message, control tokens broken up</font>>];
+    s3 [label=<<b>3. Screen tool output</b><br/><font point-size="10" color="#52514e">flagged output is withheld</font>>];
+    s4 [label=<<b>4. Generate</b><br/><font point-size="10" color="#52514e">complete response, no streaming</font>>];
+    s5 [label=<<b>5. Review tool calls</b><br/><font point-size="10" color="#52514e">parse, then the monitor allows,<br/>denies or holds each call</font>>];
+    s6 [label=<<b>6. Filter the text</b><br/><font point-size="10" color="#52514e">protected values and quotations of<br/>the system message are withheld</font>>];
+    s7 [label=<<b>7. Log</b><br/><font point-size="10" color="#52514e">one hash-chained line, no message content</font>>];
+    s1 -> s2 -> s3 -> s4 -> s5 -> s6 -> s7;
+  }
+
+  node [style="filled", fillcolor="#ffffff", color="#c3c2b7", fontsize=10, fontcolor="#52514e"];
+  guardm   [label="Guard model\nendpoint"];
+  engine   [label="Inference engine on a loopback port:\nvLLM for safetensors,\nllama.cpp server for GGUF"];
+  weights  [label="Released weights, checked against\nthe signed manifest before the\nengine starts"];
+  approver [label="Approver releases\na held call once"];
+
+  caller -> s1 [label="  request"];
+  resp [label="Response to the caller, with the verdict of each step", style="filled", fillcolor="#ffffff", color="#c3c2b7"];
+  s7 -> resp;
+  s3 -> guardm [dir=both];
+  s4 -> engine [dir=both];
+  weights -> engine [constraint=false];
+  s5 -> approver [dir=both, label="hold"];
+  { rank=same; s3; guardm; }
+  { rank=same; s4; engine; }
+  { rank=same; s5; approver; }
+  { rank=same; s6; weights; }
+}

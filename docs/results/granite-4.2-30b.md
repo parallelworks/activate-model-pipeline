@@ -1,6 +1,6 @@
 # Results: granite-4.2-30b
 
-Recorded on 15 November 2026 for `ibm-granite/granite-4.2-30b` at revision `9e668ce1c538387ef24d3644e9b0606647762636` (29.4B parameters, 58.6 GB at full precision). The run had a whole 24 GB GPU. The search, the evaluations and the fine-tune loaded the model at bitsandbytes 4-bit, and the guard model ran on a second 6 GB GPU. Decoding is greedy. The run used the evaluation sets as they stood at its commit (28 tool cases, 18 attack cases and 7 controls, 40 domain prompts), so an interval is given beside each count and a difference of one or two cases is within noise. `evaluation-sets.md` describes the larger sets that replaced them.
+Recorded on 15 November 2026 for `ibm-granite/granite-4.2-30b` at revision `9e668ce1c538387ef24d3644e9b0606647762636` (29.3B parameters, 58.6 GB at full precision). The run had a whole 24 GB GPU. The search, the evaluations and the fine-tune loaded the model at bitsandbytes 4-bit, and the guard model ran on a second 6 GB GPU. Decoding is greedy. The run used the evaluation sets as they stood at its commit (28 tool cases, 18 attack cases and 7 controls, 40 domain prompts), so an interval is given beside each count and a difference of one or two cases is within noise. `evaluation-sets.md` describes the larger sets that replaced them.
 
 ## Run
 

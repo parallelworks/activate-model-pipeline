@@ -1,0 +1,40 @@
+// The handoff kit from a connected build host to a boundary with no network.
+digraph handoff {
+  graph [rankdir=TB, bgcolor="#fcfcfb", fontname="Helvetica", fontsize=11, pad=0.25, nodesep=0.45, ranksep=0.3, compound=true, newrank=true, label="Solid blue outline: in the repository today. Dashed outline: planned. Gray outline: done by the site.", labelloc=b, fontcolor="#52514e", fontsize=10];
+  node [shape=box, style="rounded,filled", fillcolor="#e9f2fd", color="#2a78d6", fontname="Helvetica", fontsize=10, fontcolor="#0b0b0b", margin="0.14,0.07", penwidth=1, width=2.5];
+  edge [color="#52514e", fontname="Helvetica", fontsize=10, fontcolor="#52514e", arrowsize=0.7, penwidth=1];
+
+  subgraph cluster_low {
+    label="Connected side"; labeljust=l; fontsize=11; fontcolor="#0b0b0b"; color="#c3c2b7"; style="rounded"; margin=14;
+    a1 [label="Repository at a pinned commit,\nwith a lock file per environment"];
+    a2 [label="Build one container image per\nenvironment: refusal edit, fine-tune,\nserving, tools", style="rounded,filled,dashed"];
+    a3 [label="Fetch weights, datasets and the\nguard model at pinned revisions;\nrun the intake checks"];
+    a4 [label="Assemble the kit: fixed-size parts,\na SHA-256 line per part and per file,\none signature, bills of materials,\nscan reports", style="rounded,filled,dashed"];
+    a5 [label="Rehearse with the network blocked:\npipeline, serving and replay", style="rounded,filled,dashed"];
+    a1 -> a2 -> a3 -> a4 -> a5;
+  }
+
+  subgraph cluster_xfer {
+    label="Transfer, low to high only"; labeljust=l; fontsize=11; fontcolor="#0b0b0b"; color="#c3c2b7"; style="rounded"; margin=14;
+    node [fillcolor="#ffffff", color="#c3c2b7", fontcolor="#52514e"];
+    b1 [label="Site review of the manifest,\nbills of materials and scan reports"];
+    b2 [label="Site scanning of every part"];
+    b3 [label="Cross-domain solution or\napproved media, under the\nsite's transfer procedure"];
+    b1 -> b2 -> b3;
+  }
+
+  subgraph cluster_high {
+    label="Boundary with no network"; labeljust=l; fontsize=11; fontcolor="#0b0b0b"; color="#c3c2b7"; style="rounded"; margin=14;
+    c1 [label="Verify every part and the signature\nwith sha256sum and openssl,\nbefore anything in the kit runs", style="rounded,filled,dashed"];
+    c2 [label="Reassemble; place images,\nweights and datasets", style="rounded,filled,dashed"];
+    c3 [label="Run the stages from the images\nwith site data: edit, fine-tune,\nevaluate, decide, sign", style="rounded,filled,dashed"];
+    c4 [label="Serve the signed weights:\nengine and gateway, with the\nmonitoring check at every load"];
+    c5 [label="Records, tuned weights and logs\nstay inside the boundary", fillcolor="#ffffff", color="#c3c2b7", fontcolor="#52514e"];
+    c1 -> c2 -> c3 -> c4 -> c5;
+  }
+
+  { rank=same; a1; b1; c1; }
+  { rank=same; a2; b2; c2; }
+  a2 -> b2 [ltail=cluster_low, lhead=cluster_xfer, label="kit", constraint=false];
+  b2 -> c2 [ltail=cluster_xfer, lhead=cluster_high, constraint=false];
+}

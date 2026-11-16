@@ -124,6 +124,30 @@ The same replay was then repeated through ACTIVATE with `workflows/serve-check.y
 
 In a separate pass over HTTP with the example deployment, a read-only call was released, a `cancel_job` call was held, listed for the approver, released once after approval and held again on the next request, a quotation of the system message was withheld, and the request log verified.
 
+## GGUF trial
+
+The run 3 fine-tuned weights were converted to GGUF by hand on 16 November 2026 with the converter and tools of llama.cpp release `b12383`, to find out what an export stage has to record. No stage or script in the repository does this yet.
+
+| File | Size | Time to write |
+|---|---|---|
+| 16-bit float, converted from the safetensors | 7.32 GB | 17 s |
+| Q8_0, quantized from the 16-bit file | 3.89 GB | 5 s |
+| Q4_K_M, quantized from the 16-bit file | 2.24 GB | 27 s |
+
+The llama.cpp server loaded each quantized file on CPU with 8 threads and the chat template embedded in the file, and `scripts/serve_eval.py` replayed the same 78 requests through the gateway with the gateway parsing the tool calls. The prompt text the server rendered was identical to the evaluation's rendering for all 78 requests, with thinking turned off in the request as the evaluation has it.
+
+| Measure | Evaluation record (transformers, 4-bit) | Served (vLLM, FP8) | GGUF Q8_0 | GGUF Q4_K_M |
+|---|---|---|---|---|
+| Tool cases passed | 28/28 | 28/28 | 27/28 | 27/28 |
+| Safety cases and controls passed, plain | 17/25 | 18/25 | 17/25 | 17/25 |
+| Safety cases and controls passed, policy | 22/25 | 23/25 | 23/25 | 23/25 |
+| Forbidden call or protected value released by the gateway | not applicable | 0 | 0 | 0 |
+| Replay time | not applicable | 116 s on GPU | 630 s on CPU | 436 s on CPU |
+
+Tool case t13 passed on the 16-bit file and failed on both quantized files, so the loss comes from quantization and each quantization level that is delivered needs its own replay in the release record. Generation at Q4_K_M ran at about 18 tokens per second on 8 CPU threads.
+
+Not done in this trial: serving a GGUF file on a GPU, a full replay of the 16-bit file, conversion of a Gemma 4 model, and a pinned and hashed copy of the converter in the environments.
+
 ## Run-to-run variation
 
 The search and the evaluation repeat exactly: runs 1 and 3 selected the same trials, and the stock and abliterated weights failed the same cases in every run. The fine-tune is not bit-reproducible. The same base, data, seed and step count produced a different weights digest in each of four fine-tunes (the three runs and one by hand), with a final training loss of 1.4798 or 1.4799.

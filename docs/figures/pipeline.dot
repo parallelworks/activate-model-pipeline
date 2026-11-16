@@ -1,0 +1,55 @@
+// The eleven stages, what goes in, the two decisions and what comes out.
+digraph pipeline {
+  graph [rankdir=TB, bgcolor="#fcfcfb", fontname="Helvetica", fontsize=11, pad=0.25, nodesep=0.35, ranksep=0.28];
+  node [shape=box, style="rounded,filled", fillcolor="#e9f2fd", color="#2a78d6", fontname="Helvetica", fontsize=11, fontcolor="#0b0b0b", margin="0.16,0.07", penwidth=1];
+  edge [color="#52514e", fontname="Helvetica", fontsize=10, fontcolor="#52514e", arrowsize=0.7, penwidth=1];
+
+  // stages
+  intake     [label=<<b>intake</b><br/><font point-size="10" color="#52514e">publisher, revision, hashes, signature,<br/>content check, two file scanners</font>>];
+  data       [label=<<b>data</b><br/><font point-size="10" color="#52514e">training records, guardrail conversations,<br/>canaries, held-out set</font>>];
+  baseline   [label=<<b>baseline</b><br/><font point-size="10" color="#52514e">measure the stock weights</font>>];
+  abliterate [label=<<b>abliterate</b><br/><font point-size="10" color="#52514e">Heretic search, trial selection,<br/>export of merged weights</font>>];
+  gate       [label=<<b>gate</b><br/><font point-size="10" color="#52514e">measure the edited weights<br/>against the stock record</font>>];
+  finetune   [label=<<b>finetune</b><br/><font point-size="10" color="#52514e">QLoRA with Unsloth on the weights<br/>the gate cleared, then merge</font>>];
+  final      [label=<<b>final</b><br/><font point-size="10" color="#52514e">measure the fine-tuned weights</font>>];
+  guard      [label=<<b>guard</b><br/><font point-size="10" color="#52514e">measure the guard model as<br/>a screen on tool output</font>>];
+  release    [label=<<b>release</b><br/><font point-size="10" color="#52514e">compare with the stock record<br/>against fixed limits</font>>];
+  monitor    [label=<<b>monitor</b><br/><font point-size="10" color="#52514e">verify signatures and hashes,<br/>rerun the pinned evaluation</font>>];
+  report     [label=<<b>report</b><br/><font point-size="10" color="#52514e">summary of every record</font>>];
+
+  // inputs, outputs and outcomes
+  node [style="filled", fillcolor="#ffffff", color="#c3c2b7", fontsize=10, fontcolor="#52514e"];
+  weights [label="Publisher weights and\ndatasets at pinned revisions"];
+  config  [label="Model config, evaluation sets\nand written policy, in git"];
+  noedit  [label="Both stages record that no edit\nwas required when the stock weights\nalready meet the refusal limit"];
+  retry   [label="Export the next\nsmaller edit"];
+  stop1   [label="After the last attempt the run\nstops, or the stock weights go\nto the fine-tune if the config\nallows it"];
+  signed  [label="Signed weights and a signed\nevidence bundle: records, file\nmanifest, bill of materials,\nevaluation record, decision"];
+  stop2   [label="Weights stay unsigned\nand the run stops"];
+  serve   [label="Serving: release check,\nengine and gateway"];
+  log     [label="Hash-chained\nmonitoring log"];
+
+  weights -> intake;
+  config -> intake;
+  intake -> data -> baseline -> abliterate -> gate;
+  gate -> finetune [label="  GO"];
+  finetune -> final -> guard -> release;
+  release -> monitor [label="  ACCEPT"];
+  monitor -> report;
+
+  abliterate -> noedit [arrowhead=none, style=dotted];
+  gate -> retry [label="NO-GO"];
+  retry -> gate [constraint=false];
+  retry -> stop1;
+  release -> signed;
+  release -> stop2 [label="REJECT"];
+  signed -> serve;
+  monitor -> log;
+
+  { rank=same; abliterate; noedit; }
+  { rank=same; gate; retry; }
+  { rank=same; finetune; stop1; }
+  { rank=same; release; stop2; }
+  { rank=same; monitor; signed; }
+  { rank=same; report; log; serve; }
+}

@@ -2,6 +2,8 @@
 
 Every stage is a script that takes the model config as its first argument, reads what earlier stages left in the pipeline directory, and writes a JSON record to `runs/<name>/`. `run_pipeline.sh` runs the stages in order and stops at the first one that exits non-zero.
 
+![The stages of the pipeline, their decisions and what a release produces](figures/pipeline.svg)
+
 | Stage | Reads | Writes | Stops the run when |
 |---|---|---|---|
 | intake | Hub repository at the pinned revision | `models/<name>/stock`, `data/raw/`, `intake.json` | publisher, revision or format is rejected, or a file fails the content check or is flagged by a scanner (exit 1), or the record lists a problem (exit 4) |
