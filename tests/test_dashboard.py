@@ -365,6 +365,15 @@ class ManyRuns(unittest.TestCase):
         (self.top / "a" / "logs" / "pipeline_m.log").write_text("x\n")
         self.assertEqual(runs.listing()["runs"][0]["state"], "running")
 
+    def test_a_run_in_progress_that_keeps_earlier_stages_is_listed_by_its_start(self):
+        self.run_dir("a", "m", [mark("intake", "start", "00:01:00"), mark("intake", "end", "00:02:00", exit=0),
+                                mark("run", "start", "03:00:00", start_stage="data"), mark("data", "start", "03:00:01")])
+        self.run_dir("b", "m", [mark("run", "start", "01:00:00"), mark("intake", "start", "01:00:01"),
+                                mark("intake", "end", "01:00:09", exit=0), mark("run", "end", "01:00:10")])
+        rows = dashboard.Runs([self.top]).listing()["runs"]
+        self.assertEqual([(r["id"], r["last"]) for r in rows],
+                         [("a/m", "2026-01-01T03:00:00Z"), ("b/m", "2026-01-01T01:00:10Z")])
+
     def test_a_run_keeps_its_state_object_between_scans(self):
         self.run_dir("a", "m", records=["intake.json"])
         runs = dashboard.Runs([self.top])

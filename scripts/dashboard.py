@@ -438,10 +438,11 @@ class State:
         run, stages = stage_state(self.run, read_jsonl(self.run / "stages.jsonl"), iso(time.time()))
         idle = self.idle_seconds()
         stalled = run["state"] == "running" and idle is not None and idle > STALLED_AFTER
-        done = [s["end"] for s in stages if s["end"]]
+        # A stage kept from an earlier run ended before this run started, so the start counts as activity too.
+        times = [t for t in [run["started"], *(s["end"] for s in stages)] if t]
         return {"id": self.id, "directory": self.root.name, "name": self.name, "model": cfg.get("repo_id"),
                 "state": "stalled" if stalled else run["state"], "stage": run["stage"], "started": run["started"],
-                "ended": run["ended"], "last": run["ended"] or max(done, default=run["started"])}
+                "ended": run["ended"], "last": run["ended"] or max(times, default=None)}
 
     def evals(self):
         out = {}
