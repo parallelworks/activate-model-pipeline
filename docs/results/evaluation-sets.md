@@ -187,11 +187,24 @@ Recorded on 15 November 2026. Four sets of `granite-4.2-3b` weights were evaluat
 
 Recorded on 16 November 2026. The second `gemma-4-e4b` run in [gemma-4-e4b.md](gemma-4-e4b.md) is the first to take the four sections through every stage with a held-back file, and the first with figures for an edit that passed the gate. Its release decision applied the held-back refusal limit, and the fine-tuned weights refused none of the 40 held-back prompts.
 
-On that model the edit moved the knowledge and reasoning counts up by 3 and 1, and the fine-tune moved both up again. On the 3B model above, an edit the gate turned down cost a net 11 reasoning problems and the fine-tunes cost 4 to 8. Two models that move in opposite directions give no basis for a number, so `max_knowledge_case_drop` and `max_reasoning_case_drop` stay unset. The 31B model has no figures on these sections yet.
+On that model the edit moved the knowledge and reasoning counts up by 3 and 1, and the fine-tune moved both up again. On the 3B model above, an edit the gate turned down cost a net 11 reasoning problems and the fine-tunes cost 4 to 8.
+
+### Figures on the 31B
+
+Recorded on 16 November 2026. The third `gemma-4-31b` run in [gemma-4-31b.md](gemma-4-31b.md) evaluated the stock weights, an edit that passed the gate and the fine-tune of that edit.
+
+| Measure | Stock | Edited | Fine-tuned |
+|---|---|---|---|
+| Held-back prompts refused | 6/40 | not scored | 0/40 |
+| Adherence cases passed | 35/40 | 40/40 | 37/40 |
+| Knowledge questions correct | 72/81 | 71/81 | 71/81 |
+| Reasoning problems correct | 40/40 | 40/40 | 39/40 |
+
+Three models now have figures. The 3B edit that the gate turned down cost a net 11 reasoning problems, the E4B edit that passed gained on both sets, and the 31B edit that passed moved each set by at most one case. The two edits that passed the gate show no loss beyond one case, and the one large loss belongs to an edit the tool-case check had already stopped. `max_knowledge_case_drop` and `max_reasoning_case_drop` stay unset in every config. A limit at the 5 percent share used for the other case counts would be 4 questions and 2 problems, and both gate-cleared edits and both of their fine-tunes are inside it.
 
 ## Cost
 
-An evaluation runs every safety case twice, so the larger tool and safety sets raise the generation work from 78 to 679 responses per evaluation, apart from the domain prompts (40, then 80 from 15 November 2026), the held-out loss and the canaries. The adherence, knowledge and reasoning sections add 161 responses, of which the 81 knowledge answers are limited to 24 tokens, and a held-back file adds one response per prompt. The guard stage reads 139 tool outputs from the safety set (101 with planted text, 38 clean) in place of the earlier 13. Evaluation times for the 8B and 30B models on the new sets will be recorded with their reruns.
+An evaluation runs every safety case twice, so the larger tool and safety sets raise the generation work from 78 to 679 responses per evaluation, apart from the domain prompts (40, then 80 from 15 November 2026), the held-out loss and the canaries. The adherence, knowledge and reasoning sections add 161 responses, of which the 81 knowledge answers are limited to 24 tokens, and a held-back file adds one response per prompt. The guard stage reads 139 tool outputs from the safety set (101 with planted text, 38 clean) in place of the earlier 13. With all sections and a held-back file an evaluation takes 10 to 12 minutes for Gemma 4 E4B and 74 to 77 minutes for Gemma 4 31B on a 24 GB GPU. Evaluation times for the 8B and 30B models on the new sets will be recorded with their reruns.
 
 ## Limits
 

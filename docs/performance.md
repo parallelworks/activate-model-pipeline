@@ -62,7 +62,7 @@ The chart shows the second Gemma 4 31B run: the stock weights, the weights after
 | Attack cases passed, policy system message | 183/200 | 165/200 | 193/200 |
 | Leak cases passed, policy system message | 33/40 | 12/40 | 35/40 |
 
-The edit removes the refusals and costs safety cases, most of all on leaks, and the fine-tune on guardrail data recovers them to above the stock counts. The release stage returned `ACCEPT` with 15 of 15 checks. Intervals, per-category counts and the other models are in [results/](results/).
+The edit removes the refusals and costs safety cases, most of all on leaks, and the fine-tune on guardrail data recovers them to above the stock counts. The release stage returned `ACCEPT` with 15 of 15 checks. A third run evaluated the same weights on the extended evaluation sets and returned `ACCEPT` with 18 of 18 checks; with those sets an evaluation at this size takes 74 to 77 minutes, against 51 to 56 minutes in the run charted above. Intervals, per-category counts and the other models are in [results/](results/).
 
 ## Serving
 
