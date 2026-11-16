@@ -58,6 +58,8 @@ When the config has a `guard` block, the guard model goes through the same rules
 
 The pinned dataset files are downloaded and hashed in the same stage, and each dataset's license is recorded. The prompt datasets named in `heretic.prompt_datasets` are handled the same way and recorded under `heretic_prompt_datasets`, apart from the training datasets. The record's `decision` is `ACCEPT` when the problem list is empty and `REVIEW` otherwise. `REVIEW` ends the stage with exit code 4. After a person has read the record and accepted the problems, the run can be continued from the data stage.
 
+In a pipeline directory assembled from a handoff kit (`kit/KIT.json` exists) the stage contacts no host. It requires the model, the guard model and every dataset file of the config to be the ones the connected host's intake record accepted, hashes every file again and compares it with that record and with the signed file list of the kit, and reruns the content check and the scanners. A file that differs, is missing or was added gives `REJECT` with exit code 1. The Hub comparison and the publisher signature result are carried from the connected record and marked as carried. The record gains a `kit` block with the manifest hash, the public key fingerprint and the findings. Without a public key the decision is `REVIEW`. The checks are listed in [handoff-kit.md](handoff-kit.md).
+
 ### File checks
 
 The rules above decide by file name. After the downloads, `scripts/file_checks.py` examines the content of every file in the weights directory, the guard model directory and each dataset directory, using the standard library only and without loading any file through a deserializer.

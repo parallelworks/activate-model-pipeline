@@ -14,7 +14,10 @@ From: {{ BASE }}
 %post
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
-    apt-get install -y --no-install-recommends ca-certificates openssl python3.12 python3.12-venv
+    # gcc, the C library headers and the Python headers are run-time needs: the fine-tune of some
+    # model families runs Triton kernels, and Triton builds a small helper library at first use.
+    apt-get install -y --no-install-recommends ca-certificates openssl python3.12 python3.12-venv \
+        gcc libc6-dev python3.12-dev
     rm -rf /var/lib/apt/lists/*
     for env in {{ ENVS }}; do
         uv venv --python /usr/bin/python3.12 /opt/pipeline/envs/$env

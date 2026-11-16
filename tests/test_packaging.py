@@ -1,6 +1,7 @@
 """The container image inventory and the scripts that run stage commands from an image."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -61,6 +62,16 @@ class Inventory(unittest.TestCase):
             self.assertEqual([(i["file"], i["sha256"]) for i in index["images"]], [("pipeline.sif", "3"), ("serve.sif", "2")])
             self.assertEqual(json.loads((Path(tmp) / "images.json").read_text()), index)
             self.assertEqual(index["built_on"]["nvidia_driver"], "580.2")
+
+
+class Definition(unittest.TestCase):
+    def test_the_image_installs_a_c_compiler_and_the_headers(self):
+        # Triton builds a helper library at first use; without these the fine-tune of Gemma 4 stops.
+        post = (ROOT / "packaging" / "pipeline.def").read_text().split("%post")[1].split("%labels")[0]
+        install = " ".join(line.strip().rstrip("\\") for line in post.splitlines() if not line.strip().startswith("#"))
+        packages = re.search(r"apt-get install (.*?) rm -rf", install).group(1).split()
+        for package in ("gcc", "libc6-dev", "python3.12-dev"):
+            self.assertIn(package, packages)
 
 
 class ImageMode(unittest.TestCase):

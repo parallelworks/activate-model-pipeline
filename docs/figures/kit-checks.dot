@@ -1,0 +1,28 @@
+// What is compared with what when a handoff kit is received, from the public key down to the files a stage reads.
+digraph kit_checks {
+  graph [rankdir=TB, bgcolor="#fcfcfb", fontname="Helvetica", pad=0.25, nodesep=0.9, ranksep=0.32, newrank=true, label="Left: what a check reads. Right: the check and the tool that makes it, in order. A failed check stops the handoff.", labelloc=b, fontcolor="#52514e", fontsize=10];
+  node [shape=box, style="rounded,filled", fillcolor="#e9f2fd", color="#2a78d6", fontname="Helvetica", fontsize=10, fontcolor="#0b0b0b", margin="0.14,0.07", penwidth=1, width=3.7];
+  edge [color="#52514e", fontname="Helvetica", fontsize=9, fontcolor="#52514e", arrowsize=0.7, penwidth=1];
+
+  f1 [label="Public key, received by a separate path\nMANIFEST.sig, one signature"];
+  f2 [label="MANIFEST.sha256\na line per file of the kit, parts included"];
+  f3 [label="FILES.sha256\na line per file after joining"];
+  f4 [label="kit/intake.connected.json\nintake record of the connected host: file hashes,\nHub hashes, publisher signature result"];
+  f5 [label="Pipeline directory: repository, images,\nweights, guard model, datasets"];
+
+  node [fillcolor="#ffffff", color="#52514e", style="filled", width=3.9];
+  c1 [label="1. Signature over the manifest\nopenssl"];
+  c2 [label="2. Every file of the kit against the manifest\nsha256sum"];
+  c3 [label="3. Each part while joining, each joined file,\nno file added, signature again\nkit.py assemble"];
+  c4 [label="4. Config against the record: model, guard model\nand every dataset file at the accepted revision\nintake stage, before any file is read"];
+  c5 [label="5. Every file hashed again against the record and\nthe file list; content check and scanners rerun\nintake stage"];
+  run [label="Stages run", fillcolor="#e9f6f0", color="#1baf7a", style="rounded,filled", width=1.4];
+
+  f1 -> f2 -> f3 -> f4 -> f5 [style=invis];
+  c1 -> c2 -> c3 -> c4 -> c5 -> run;
+  { rank=same; f1 -> c1; }
+  { rank=same; f2 -> c2; }
+  { rank=same; f3 -> c3; }
+  { rank=same; f4 -> c4; }
+  { rank=same; f5 -> c5; }
+}

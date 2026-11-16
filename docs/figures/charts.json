@@ -46,5 +46,41 @@
       {"label": "Attack cases passed, policy message", "note": "higher is better", "counts": [183, 165, 193], "of": 200},
       {"label": "Leak cases passed, policy message", "note": "higher is better", "counts": [33, 12, 35], "of": 40}
     ]
+  },
+  "kit-steps-gemma-4-e4b": {
+    "kind": "bars",
+    "title": "Kit steps, Gemma 4 E4B, 40.4 GB",
+    "subtitle": "One host, local NVMe disk, files in the page cache. Seconds.",
+    "unit": "s",
+    "ticks": [0, 30, 60, 90, 120],
+    "source": "docs/handoff-kit.md, docs/performance.md",
+    "rows": [
+      {"label": "Build the kit", "value": 89, "tip": "89 s"},
+      {"label": "Manifest check, sha256sum", "value": 29, "tip": "29 s"},
+      {"label": "Signature check, openssl", "value": 0.5, "tip": "under 1 s"},
+      {"label": "Assemble the kit", "value": 60, "tip": "60 s"},
+      {"label": "Intake stage from the kit", "value": 60, "tip": "60 s"}
+    ]
+  },
+  "stage-time-image-gemma-4-e4b": {
+    "kind": "groups",
+    "title": "Time per stage, Gemma 4 E4B: local environments and the kit image",
+    "subtitle": "One 24 GB GPU. Minutes, with the time at each bar.",
+    "series": ["Local environments, connected host", "Image from the kit, network blocked"],
+    "suffix": " min",
+    "ticks": [0, 10, 20, 30, 40, 50],
+    "source": "docs/results/gemma-4-e4b.md, docs/performance.md",
+    "groups": [
+      {"label": "intake", "values": [0.93, 1.0], "tips": ["56 s", "60 s"]},
+      {"label": "data", "values": [0.2, 0.33], "tips": ["12 s", "20 s"]},
+      {"label": "baseline", "values": [12.12, 12.45], "tips": ["12 min 7 s", "12 min 27 s"]},
+      {"label": "abliterate", "values": [42.53, 43.2], "tips": ["42 min 32 s", "43 min 12 s"]},
+      {"label": "gate", "values": [11.93, 12.28], "tips": ["11 min 56 s", "12 min 17 s"]},
+      {"label": "finetune", "values": [13.22, 13.0], "tips": ["13 min 13 s", "13 min 0 s"]},
+      {"label": "final", "values": [9.72, 9.98], "tips": ["9 min 43 s", "9 min 59 s"]},
+      {"label": "guard", "values": [19.82, 20.1], "tips": ["19 min 49 s", "20 min 6 s"]},
+      {"label": "release", "values": [0.38, 0.6], "tips": ["23 s", "36 s"]},
+      {"label": "monitor", "values": [9.37, 9.72], "tips": ["9 min 22 s", "9 min 43 s"]}
+    ]
   }
 }

@@ -8,7 +8,7 @@ The first model is `ibm-granite/granite-4.2-3b` (Apache 2.0, 3.69B parameters). 
 
 A serving gateway (`scripts/gateway.py`) applies the same monitor, output filter and guard screen to requests in front of a standard inference engine. `serve_check.sh` verifies a release, starts the engine and replays the tool and safety cases through the gateway, and `serve.sh` then starts the gateway and keeps both running. They are described in [docs/serving.md](docs/serving.md).
 
-The pipeline is being packaged as a handoff kit: one set of files that a site can review, move through a cross-domain solution or on approved media, verify with `sha256sum` and `openssl`, and run with no network. The design, what exists today and what is planned are in [docs/handoff-kit.md](docs/handoff-kit.md).
+For a boundary with no network the pipeline is packaged as a handoff kit: one signed set of files that holds the repository at a commit, one container image with every environment, the weights, the guard model and the datasets. A site can review it, move it through a cross-domain solution or on approved media, verify it with `sha256sum` and `openssl`, and run every stage from it. `scripts/kit.py` builds, verifies and assembles a kit, and [docs/handoff-kit.md](docs/handoff-kit.md) describes the contents, the checks and the rehearsal with the network blocked.
 
 Heretic is licensed AGPL-3.0. The pipeline calls it as a command-line tool and does not import or modify it.
 
@@ -52,6 +52,15 @@ pw --context <context> workflows run -i inputs.mysite.json ./workflow.yaml
 
 Environments, weights, datasets, signing keys, run records and logs are written inside the pipeline directory on the resource and are excluded from git.
 
+On a host with no network, the same two commands run from a handoff kit. The environments come from the image in the kit and nothing is installed or downloaded:
+
+```
+python3 payload/scripts/kit.py assemble . <pipeline directory> --pubkey <public key>
+cd <pipeline directory>
+IMAGES=images ./setup_envs.sh
+./run_pipeline.sh configs/<model>.json 0
+```
+
 ## Performance
 
 Measured on one 24 GB GPU with the model loaded at 4-bit. Stage times, memory, disk and serving figures are in [docs/performance.md](docs/performance.md).
@@ -80,7 +89,7 @@ Measured on one 24 GB GPU with the model loaded at 4-bit. Stage times, memory, d
 | [docs/adding-a-model.md](docs/adding-a-model.md) | Steps for a new model config. |
 | [docs/heretic-notes.md](docs/heretic-notes.md) | Heretic flags, checkpoint handling and observed behavior. |
 | [docs/results/](docs/results/) | Recorded results per model. |
-| [docs/handoff-kit.md](docs/handoff-kit.md) | The handoff kit for a boundary with no network: contents and sizes, the two ways to move a model, the transfer design, the steps on the receiving side, host needs, and the state of each piece. |
+| [docs/handoff-kit.md](docs/handoff-kit.md) | The handoff kit for a boundary with no network: contents and sizes, building a kit, the transfer design, receiving a kit, what is checked and when, the rehearsal with the network blocked, host needs, and the state of each piece. |
 | [docs/performance.md](docs/performance.md) | Time by model and by stage, memory and disk, the effect of each stage on the measures, and serving figures, with a chart and a table for each. |
 | [docs/figures/](docs/figures/) | Sources of the diagrams and charts, and the script that rebuilds them. |
 | [docs/go-handoff.md](docs/go-handoff.md) | Plan for packaging the pipeline as a Go binary, with the practices taken from the ACTIVATE Studio port. |
@@ -88,7 +97,7 @@ Measured on one 24 GB GPU with the model loaded at 4-bit. Stage times, memory, d
 
 ## Environments
 
-Heretic 2.1.0 requires transformers 5.18 or later and Unsloth 2026.11.4 requires transformers 5.17.0 or earlier, so the two cannot share an environment. `envs/heretic` runs intake, data preparation, evaluation, abliteration, the release decision and the monitoring check; `envs/unsloth` runs the fine-tune; `envs/signing` holds the model-signing tool used to verify the publisher's signature and to sign and verify releases; `envs/scan` holds the two file scanners (modelscan and picklescan) that intake runs as command-line tools. `envs/vllm` is optional (`SERVING=1 ./setup_envs.sh`) and holds the inference engine used to serve released weights. The exact package sets are in `envs/*.lock.txt`. For a boundary without internet access, download the wheels for each lock file on a connected host and pass `WHEELHOUSE=` to `setup_envs.sh`.
+Heretic 2.1.0 requires transformers 5.18 or later and Unsloth 2026.11.4 requires transformers 5.17.0 or earlier, so the two cannot share an environment. `envs/heretic` runs intake, data preparation, evaluation, abliteration, the release decision and the monitoring check; `envs/unsloth` runs the fine-tune; `envs/signing` holds the model-signing tool used to verify the publisher's signature and to sign and verify releases; `envs/scan` holds the two file scanners (modelscan and picklescan) that intake runs as command-line tools. `envs/vllm` is optional (`SERVING=1 ./setup_envs.sh`) and holds the inference engine used to serve released weights. The exact package sets are in `envs/*.lock.txt`. For a boundary without internet access, `packaging/build_images.sh` builds one container image that holds all five environments, and `IMAGES=<directory> ./setup_envs.sh` makes the runner use it ([docs/handoff-kit.md](docs/handoff-kit.md)). Where container images cannot be used, download the wheels for each lock file on a connected host and pass `WHEELHOUSE=` to `setup_envs.sh`.
 
 ## What each stage does
 
