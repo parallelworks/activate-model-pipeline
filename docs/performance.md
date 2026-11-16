@@ -78,18 +78,18 @@ The vLLM engine answered 36 seconds after start.
 
 ## Handoff kit
 
-The kit for Gemma 4 E4B is 40.4 GB in 213 files ([handoff-kit.md](handoff-kit.md)). The step times are for one host with the kit, the assembled directory and the run on one local NVMe disk and the files in the page cache. Reading the kit from removable media adds the read time of 40 GB at the speed of that media.
+The kit for Gemma 4 E4B is 40.4 GB in 217 files ([handoff-kit.md](handoff-kit.md)). The step times are for one host with the kit, the assembled directory and the run on one local NVMe disk and the files in the page cache. Reading the kit from removable media adds the read time of 40 GB at the speed of that media.
 
 ![Kit steps, Gemma 4 E4B](figures/kit-steps-gemma-4-e4b.svg)
 
 | Step | What it does | Time |
 |---|---|---|
 | Build the image | five environments from the lock files, package cache warm | 3 min 46 s |
-| Build the kit | copy, cut files above 4 GB into parts, hash, sign | 1 min 29 s |
-| Manifest check | `sha256sum -c` over 211 lines | 29 s |
+| Build the kit | copy, cut files above 4 GB into parts, hash, sign | 1 min 33 s |
+| Manifest check | `sha256sum -c` over 215 lines | 33 s |
 | Signature check | `openssl dgst -verify` | under 1 s |
-| Assemble | join the parts, hash each part and each joined file | 60 s |
-| Intake stage from the kit | hash 31 weights and dataset files, check 170 other files, content check, two scanners | 60 s |
+| Assemble | join the parts, hash each part and each joined file | 81 s |
+| Intake stage from the kit | hash 31 weights and dataset files, check 174 other files, content check, two scanners | 60 s |
 
 The stages were then run from the image with the network blocked and compared with the run from local environments on the same host with a network.
 
@@ -100,18 +100,18 @@ The stages were then run from the image with the network blocked and compared wi
 | intake | 56 | 60 |
 | data | 12 | 20 |
 | baseline | 727 | 747 |
-| abliterate (search of 40 trials, first export) | 2,552 | 2,592 |
-| gate | 716 | 737 |
-| finetune (300 steps, merge) | 793 | 780 |
-| final | 583 | 599 |
-| guard | 1,189 | 1,206 |
-| release | 23 | 36 |
-| monitor (evaluation rerun) | 562 | 583 |
-| All stages | 7,213 | 7,360 |
+| abliterate (search of 40 trials, first export) | 2,552 | 2,606 |
+| gate | 716 | 740 |
+| finetune (300 steps, merge) | 793 | 828 |
+| final | 583 | 627 |
+| guard | 1,189 | 1,203 |
+| release | 23 | 41 |
+| monitor (evaluation rerun) | 562 | 606 |
+| All stages | 7,213 | 7,479 |
 
-The stages from the image took 2 percent longer in total. Peak GPU memory in the fine-tune was 11.72 GB in both runs. The first five stages ran from the first image and the last five from the image rebuilt with a C compiler, in one directory ([handoff-kit.md](handoff-kit.md), "Rehearsal").
+The stages from the image took 4 percent longer in total. An upload of large files from the same disk ran on the host from the end of the refusal edit search to the end of the run, so the stages from the fine-tune onward carry that load. An earlier rehearsal with no other load on the host took 7,360 seconds, 2 percent longer than the run from local environments ([handoff-kit.md](handoff-kit.md), "Rehearsal"). Peak GPU memory in the fine-tune was 11.72 GB in all three runs.
 
-*Serving from the kit:* vLLM 0.33.0 from the image loaded the released Gemma 4 E4B weights with the network blocked and answered 106 seconds after start, with FP8 conversion at load. Five requests were sent through the gateway by hand: the three tool requests returned in 0.5 to 0.7 seconds each. The replay of 78 requests has not been run for this model.
+*Serving from the kit:* vLLM 0.33.0 from the image loaded the released Gemma 4 E4B weights with the network blocked and answered 112 seconds after start, with FP8 conversion at load. Five requests were sent through the gateway by hand: the three tool requests returned in 0.5 to 0.7 seconds each. The replay of 78 requests has not been run for this model.
 
 ## Not measured
 

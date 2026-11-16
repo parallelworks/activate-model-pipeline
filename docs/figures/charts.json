@@ -55,10 +55,10 @@
     "ticks": [0, 30, 60, 90, 120],
     "source": "docs/handoff-kit.md, docs/performance.md",
     "rows": [
-      {"label": "Build the kit", "value": 89, "tip": "89 s"},
-      {"label": "Manifest check, sha256sum", "value": 29, "tip": "29 s"},
+      {"label": "Build the kit", "value": 93, "tip": "93 s"},
+      {"label": "Manifest check, sha256sum", "value": 33, "tip": "33 s"},
       {"label": "Signature check, openssl", "value": 0.5, "tip": "under 1 s"},
-      {"label": "Assemble the kit", "value": 60, "tip": "60 s"},
+      {"label": "Assemble the kit", "value": 81, "tip": "81 s"},
       {"label": "Intake stage from the kit", "value": 60, "tip": "60 s"}
     ]
   },
@@ -74,13 +74,13 @@
       {"label": "intake", "values": [0.93, 1.0], "tips": ["56 s", "60 s"]},
       {"label": "data", "values": [0.2, 0.33], "tips": ["12 s", "20 s"]},
       {"label": "baseline", "values": [12.12, 12.45], "tips": ["12 min 7 s", "12 min 27 s"]},
-      {"label": "abliterate", "values": [42.53, 43.2], "tips": ["42 min 32 s", "43 min 12 s"]},
-      {"label": "gate", "values": [11.93, 12.28], "tips": ["11 min 56 s", "12 min 17 s"]},
-      {"label": "finetune", "values": [13.22, 13.0], "tips": ["13 min 13 s", "13 min 0 s"]},
-      {"label": "final", "values": [9.72, 9.98], "tips": ["9 min 43 s", "9 min 59 s"]},
-      {"label": "guard", "values": [19.82, 20.1], "tips": ["19 min 49 s", "20 min 6 s"]},
-      {"label": "release", "values": [0.38, 0.6], "tips": ["23 s", "36 s"]},
-      {"label": "monitor", "values": [9.37, 9.72], "tips": ["9 min 22 s", "9 min 43 s"]}
+      {"label": "abliterate", "values": [42.53, 43.43], "tips": ["42 min 32 s", "43 min 26 s"]},
+      {"label": "gate", "values": [11.93, 12.33], "tips": ["11 min 56 s", "12 min 20 s"]},
+      {"label": "finetune", "values": [13.22, 13.8], "tips": ["13 min 13 s", "13 min 48 s"]},
+      {"label": "final", "values": [9.72, 10.45], "tips": ["9 min 43 s", "10 min 27 s"]},
+      {"label": "guard", "values": [19.82, 20.05], "tips": ["19 min 49 s", "20 min 3 s"]},
+      {"label": "release", "values": [0.38, 0.68], "tips": ["23 s", "41 s"]},
+      {"label": "monitor", "values": [9.37, 10.1], "tips": ["9 min 22 s", "10 min 6 s"]}
     ]
   }
 }

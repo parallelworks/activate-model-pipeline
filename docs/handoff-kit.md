@@ -12,7 +12,7 @@ The sizes are those of the Gemma 4 E4B kit.
 
 | Item | Form | Files | Size |
 |---|---|---|---|
-| Repository at a pinned commit: stage scripts, evaluation sets, written policy, configs, a lock file per environment | text files | 166 | 4.3 MB |
+| Repository at a pinned commit: stage scripts, evaluation sets, written policy, configs, a lock file per environment | text files | 170 | 4.3 MB |
 | Container image with all five environments | one Apptainer image file | 1 | 7.53 GB |
 | Package inventory of the image and the image index | CycloneDX 1.7 JSON, JSON | 2 | 0.2 MB |
 | Stock weights at the pinned revision | safetensors | 8 | 16.0 GB |
@@ -21,7 +21,7 @@ The sizes are those of the Gemma 4 E4B kit.
 | Intake record of the connected host | JSON | 1 | 13 KB |
 | `KIT.json`, `FILES.sha256`, `MANIFEST.sha256`, `MANIFEST.sig`, `README.txt` | text, and one signature file | 5 | small |
 
-The kit is 40.4 GB in 213 files on disk: the 201 files of the first seven rows, with the five files above 4 GB stored as 12 parts, and the five files of the last row. A kit for Gemma 4 31B would be about 87 GB by the same count.
+The kit is 40.4 GB in 217 files on disk: the 205 files of the first seven rows, with the five files above 4 GB stored as 12 parts, and the five files of the last row. A kit for Gemma 4 31B would be about 87 GB by the same count.
 
 The image inventory lists 485 Python packages in the five environments and 150 operating system packages, each with name, version and package URL, and with a license field for all but 12 of the Python packages. It is an inventory. It holds no vulnerability findings; a site runs its own scanner over the image or over the list.
 
@@ -98,7 +98,9 @@ Three results cannot be produced without a network and are carried from the conn
 
 The rehearsal host has one 24 GB GPU for the model and a 6 GB GPU for the guard model screen. The network was blocked with `unshare -rn`, which starts the runner in a network namespace with no interface.
 
-The first rehearsal found a defect. Intake, data, the baseline evaluation, the refusal edit search and the gate ran from the image, and the fine-tune stopped: the fine-tune of Gemma 4 runs a Triton kernel, Triton builds a small C library at first use, and the image had no C compiler. Runs from local environments had used the compiler of the host. The image definition now installs `gcc` with the C library and Python headers, and the stages from the fine-tune to the report ran from the rebuilt image in the same directory. The release decision was `ACCEPT` with 18 of 18 checks, and the search chose the same trial with the same scores as the run from local environments on a connected host. The released weights were then served from the image by vLLM behind the gateway, also with the network blocked.
+The first rehearsal found a defect. Intake, data, the baseline evaluation, the refusal edit search and the gate ran from the image, and the fine-tune stopped: the fine-tune of Gemma 4 runs a Triton kernel, Triton builds a small C library at first use, and the image had no C compiler. Runs from local environments had used the compiler of the host. The image definition now installs `gcc` with the C library and Python headers, and the remaining stages passed from the rebuilt image in the same directory.
+
+A second kit was then built at the corrected commit, verified, assembled into a new directory and run from the first stage to the last. Every stage ended with exit code 0. Intake hashed 31 weights and dataset files and checked 174 other files against the kit lists, with the manifest signature verified. The release decision was `ACCEPT` with 18 of 18 checks, and the search chose the same trial with the same scores as the run from local environments on a connected host. The released weights were then served from the image by vLLM behind the gateway, also with the network blocked: a request with no token was refused, two tool calls in the model's call format were parsed and allowed, and a call marked irreversible was held for approval.
 
 Stage times, the comparison with the connected run and the kit step times are in [performance.md](performance.md).
 
