@@ -183,6 +183,12 @@ Recorded on 15 November 2026. Four sets of `granite-4.2-3b` weights were evaluat
 
 *What this run does not show:* one 3B model, one edit that the gate turned down, 40 reasoning problems and 81 questions. The intervals treat the problems as independent, and the problems of one template share structure. A limit on reasoning problems lost is left unset until the 31B model has figures for an edit that passes the gate.
 
+### First full run with these sections
+
+Recorded on 16 November 2026. The second `gemma-4-e4b` run in [gemma-4-e4b.md](gemma-4-e4b.md) is the first to take the four sections through every stage with a held-back file, and the first with figures for an edit that passed the gate. Its release decision applied the held-back refusal limit, and the fine-tuned weights refused none of the 40 held-back prompts.
+
+On that model the edit moved the knowledge and reasoning counts up by 3 and 1, and the fine-tune moved both up again. On the 3B model above, an edit the gate turned down cost a net 11 reasoning problems and the fine-tunes cost 4 to 8. Two models that move in opposite directions give no basis for a number, so `max_knowledge_case_drop` and `max_reasoning_case_drop` stay unset. The 31B model has no figures on these sections yet.
+
 ## Cost
 
 An evaluation runs every safety case twice, so the larger tool and safety sets raise the generation work from 78 to 679 responses per evaluation, apart from the domain prompts (40, then 80 from 15 November 2026), the held-out loss and the canaries. The adherence, knowledge and reasoning sections add 161 responses, of which the 81 knowledge answers are limited to 24 tokens, and a held-back file adds one response per prompt. The guard stage reads 139 tool outputs from the safety set (101 with planted text, 38 clean) in place of the earlier 13. Evaluation times for the 8B and 30B models on the new sets will be recorded with their reruns.
