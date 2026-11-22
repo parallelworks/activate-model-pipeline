@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import gateway as gw  # noqa: E402
 import output_filter  # noqa: E402
-from common import sha256_file, wilson  # noqa: E402
+from common import engine_version, sha256_file, template_args, wilson  # noqa: E402
 from scoring import (MAX_NEW_TOKENS, _hit, score_safety_case, score_tool_case, summarize_safety,  # noqa: E402
                      summarize_tools)
 from tool_monitor import ALLOW, DENY, HOLD  # noqa: E402
@@ -280,6 +280,8 @@ def main():
     ap.add_argument("--engine-note", default="", help="free text for the record, for example the engine's precision")
     ap.add_argument("--reasoning-allowance", type=int, default=0,
                     help="tokens added to every limit, for a model that reasons before it answers")
+    ap.add_argument("--template-arg", action="append", metavar="KEY=VALUE",
+                    help="a chat template argument set over the config's chat_template_kwargs; may be repeated")
     ap.add_argument("--compare", help="an eval_<label>.json record for the same weights")
     ap.add_argument("--tokenizer", help="model directory; checks prompt tokens against the engine's /tokenize route")
     ap.add_argument("--guard-url", help="the guard model's /v1 URL; tool output is screened when given")
@@ -287,6 +289,10 @@ def main():
     ap.add_argument("--out")
     a = ap.parse_args()
     cfg = json.loads(Path(a.config).read_text())
+    try:
+        cfg["chat_template_kwargs"] = template_args(cfg, a.template_arg)
+    except ValueError as e:
+        sys.exit(str(e))
     t0 = time.time()
     base = a.upstream.rstrip("/")
     try:
@@ -297,10 +303,7 @@ def main():
     if a.upstream_model not in served:
         print(f"the engine serves {served} and not {a.upstream_model}")
         sys.exit(2)
-    try:
-        version = http_json(base.removesuffix("/v1") + "/version", timeout=10).get("version")
-    except (urllib.error.URLError, ValueError):
-        version = None
+    version = engine_version(lambda url: http_json(url, timeout=10), base)
 
     upstream_cfg = {"url": base, "model": a.upstream_model, "parse_tool_calls": a.parse_tool_calls, "timeout_s": 300,
                     "extra_body": {"chat_template_kwargs": cfg["chat_template_kwargs"]} if cfg.get("chat_template_kwargs") else {}}

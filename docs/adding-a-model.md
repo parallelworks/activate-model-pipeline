@@ -2,6 +2,8 @@
 
 A new model needs a config file and, if its tool-call syntax is new, a format entry with a parser branch. The steps below are in the order that surfaces problems earliest.
 
+A model whose published weights the stages cannot load on the GPU at hand, for example a checkpoint released only in a precision that needs newer hardware, can be evaluated behind an engine without the stages. That path takes a short config under `configs/served/`: see [serving.md](serving.md).
+
 ## 1. Pin the source
 
 Copy `configs/granite-4.2-3b.json` to `configs/<name>.json`. Set `name`, `repo_id` and `revision`. The revision is the full commit hash shown on the repository's commit history on the Hub. Confirm the owner is in `approved_publishers` or add it after review. Check the license on the model card; the intake record stores it but does not judge it.

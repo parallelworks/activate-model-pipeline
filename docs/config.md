@@ -130,3 +130,15 @@ These limits are all net counts against the base record. A stock model can fail 
 ## `run_options`
 
 Not written by hand. `scripts/run_options.py` adds this block to the copy of the config a run uses, `runs/<name>/run_config.json`, when a run option changed a value: `edit` (`always` or `never`), `heretic_trials`, `finetune_steps`, `finetune` (`off`) and `heldback_refusal` (the file name only, so the record holds no directory). The same script applies each option to the key it stands for (`gate.edit`, `heretic.n_trials` with `heretic.n_startup_trials` scaled by the same ratio, `finetune.max_steps`, `eval.heldback_refusal`). The options come from the workflow inputs or from the environment variables named at the top of `run_pipeline.sh`. The release stage copies the block into the signed decision record.
+
+## Served-only configs
+
+A config under `configs/served/` describes a model that is evaluated behind an engine and does not go through the stages (see [serving.md](serving.md)). It has `name`, `repo_id`, `revision`, `approved_publishers`, `tool_call_format`, `chat_template_kwargs`, `system_prompt` and `policy` with the meanings above, no stage blocks, and a `served` block. `name` differs from every config in `configs/`, since the records go to `runs/<name>/`.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `served.engine` | string | The engine the records were made with. |
+| `served.repo_id` | string | Repository of the file the engine loaded, when it is a conversion published apart from the source weights. |
+| `served.revision` | string | Full 40-character commit hash of that repository. |
+| `served.file` | string | Name of the file the engine loaded. |
+| `served.sha256` | string | SHA-256 of the file. Compare it with the file on disk before a run; no script reads it yet. |

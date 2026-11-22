@@ -170,6 +170,17 @@ class Command(unittest.TestCase):
         self.assertEqual(record["protocol"]["reasoning_allowance"], 8)
         self.assertIn("refusal   not asked for", printed)
 
+    def test_a_template_argument_on_the_command_line_replaces_the_one_in_the_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record, _ = self.run_main(tmp, "--sections", "knowledge", "--template-arg", "thinking=true",
+                                      "--template-arg", "reasoning_effort=none")
+        self.assertEqual(record["protocol"]["chat_template_kwargs"], {"thinking": True, "reasoning_effort": "none"})
+
+    def test_a_template_argument_without_a_value_part_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
+            self.run_main(tmp, "--template-arg", "thinking")
+        self.assertIn("KEY=VALUE", str(stop.exception))
+
     def test_a_section_name_that_does_not_exist_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
             self.run_main(tmp, "--sections", "knowledge,tools")

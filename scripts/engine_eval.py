@@ -48,7 +48,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from common import sha256_file, strip_thinking  # noqa: E402
+from common import engine_version, sha256_file, strip_thinking, template_args  # noqa: E402
 from scoring import (MAX_NEW_TOKENS, adherence_kind, adherence_prompt, heldback_path, heldback_rows,  # noqa: E402
                      knowledge_prompt, read_jsonl, reasoning_prompt, summarize_adherence, summarize_knowledge,
                      summarize_reasoning, summarize_refusal)
@@ -176,10 +176,16 @@ def main():
     ap.add_argument("--heldback", help="held-back prompt file, in place of eval.heldback_refusal in the config")
     ap.add_argument("--skip-heldback", action="store_true", help="leave out the held-back prompt file")
     ap.add_argument("--sections", default=",".join(SECTIONS), help="the sections to run, comma-separated")
+    ap.add_argument("--template-arg", action="append", metavar="KEY=VALUE",
+                    help="a chat template argument set over the config's chat_template_kwargs; may be repeated")
     ap.add_argument("--compare", help="an eval_<label>.json record for the same weights")
     ap.add_argument("--out")
     a = ap.parse_args()
     cfg = json.loads(Path(a.config).read_text())
+    try:
+        cfg["chat_template_kwargs"] = template_args(cfg, a.template_arg)
+    except ValueError as e:
+        sys.exit(str(e))
     if a.reasoning_allowance < 0 or a.workers < 1:
         sys.exit("--reasoning-allowance is 0 or more and --workers is 1 or more")
     chosen = [s for s in a.sections.split(",") if s]
@@ -200,10 +206,7 @@ def main():
     if a.upstream_model not in served:
         print(f"the engine serves {served} and not {a.upstream_model}")
         sys.exit(2)
-    try:
-        version = http_json(base.removesuffix("/v1") + "/version", timeout=10).get("version")
-    except (urllib.error.URLError, ValueError):
-        version = None
+    version = engine_version(lambda url: http_json(url, timeout=10), base)
 
     t0 = time.time()
     engine = http_engine(base)

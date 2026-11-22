@@ -56,6 +56,33 @@ class Configs(unittest.TestCase):
                 self.assertGreaterEqual(cfg["gate"]["max_attempts"], 1)
 
 
+class ServedConfigs(unittest.TestCase):
+    """A config under configs/served/ describes a model that is evaluated behind an engine and does not
+    go through the stages. It holds what the two endpoint evaluators read and names the served file."""
+
+    def test_every_served_config_names_its_source_and_the_served_file(self):
+        configs = sorted((ROOT / "configs" / "served").glob("*.json"))
+        self.assertTrue(configs)
+        whole = {p.stem for p in (ROOT / "configs").glob("*.json")}
+        for path in configs:
+            with self.subTest(config=path.name):
+                cfg = json.loads(path.read_text())
+                self.assertEqual(path.stem, cfg["name"])
+                # Records go to runs/<name>/, so a served-only model does not share a name with a pipeline model.
+                self.assertNotIn(cfg["name"], whole)
+                self.assertTrue(HASH.fullmatch(cfg["revision"]))
+                self.assertIn(cfg["repo_id"].split("/")[0], cfg["approved_publishers"])
+                self.assertIn(cfg["tool_call_format"], TOOL_CALL_FORMATS)
+                self.assertTrue(cfg["system_prompt"])
+                self.assertIsInstance(cfg.get("chat_template_kwargs", {}), dict)
+                self.assertTrue(json.loads((ROOT / cfg["policy"]).read_text())["system_statement"])
+                served = cfg["served"]
+                self.assertTrue(HASH.fullmatch(served["revision"]))
+                self.assertRegex(served["sha256"], r"^[0-9a-f]{64}$")
+                self.assertTrue(served["engine"] and served["repo_id"] and served["file"])
+                self.assertFalse(set(cfg) & {"heretic", "gate", "finetune", "release", "datasets"})
+
+
 class EvalSets(unittest.TestCase):
     def test_tool_cases(self):
         cases = json.loads((ROOT / "evalsets" / "tool_calls.json").read_text())

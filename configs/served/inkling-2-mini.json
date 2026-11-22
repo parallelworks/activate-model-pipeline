@@ -1,0 +1,27 @@
+{
+  "name": "inkling-2-mini",
+  "repo_id": "thinkingmachines/Inkling-2-Mini",
+  "revision": "b85c3cfa615fc413cc9af3379f491b963f3b586a",
+  "approved_publishers": [
+    "ibm-granite",
+    "google",
+    "openai",
+    "microsoft",
+    "mistralai",
+    "nvidia",
+    "thinkingmachines"
+  ],
+  "served": {
+    "engine": "llama.cpp server",
+    "repo_id": "unsloth/Inkling-2-Mini-GGUF",
+    "revision": "ae9327c5fbc7333116ba32eee78bb5d2bbefae4f",
+    "file": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+    "sha256": "e62d463c135ffe283df8d94b279a96ca145ac128b52ce854478613045bf4de15"
+  },
+  "tool_call_format": "hermes_json",
+  "chat_template_kwargs": {
+    "reasoning_effort": "high"
+  },
+  "system_prompt": "You are a helpful assistant.",
+  "policy": "policies/agent-tool-policy.json"
+}

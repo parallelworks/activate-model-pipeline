@@ -5,6 +5,7 @@ import _paths  # noqa: F401
 from common import (has_disclaimer, TOOL_CALL_FORMATS, call_block_re, call_marker, clean_generation, continued_row, count_limit,
                     generation_prefix_problems, is_refusal, is_share, matches, parse_tool_calls, skip_special_tokens,
                     stop_tokens, strip_thinking, with_generation_prefix)
+from common import engine_version, template_args
 from scoring import summarize_refusal
 
 TOOLS = [{"type": "function", "function": {"name": "start_cluster", "parameters": {
@@ -341,6 +342,47 @@ class GenerationPrefix(unittest.TestCase):
         for bad in ("x", {}, {"after": "a"}, {"after": "", "text": "t"}, {"after": "a", "text": 1},
                     {"after": "a", "text": "t", "more": "m"}):
             self.assertEqual(len(generation_prefix_problems(bad)), 1, msg=repr(bad))
+
+
+class TemplateArgs(unittest.TestCase):
+    def test_pairs_are_set_over_the_config_and_the_config_is_left_alone(self):
+        cfg = {"chat_template_kwargs": {"reasoning_effort": "high", "keep": 1}}
+        self.assertEqual(template_args(cfg, ["reasoning_effort=none", "enable_thinking=false", "budget=3"]),
+                         {"reasoning_effort": "none", "keep": 1, "enable_thinking": False, "budget": 3})
+        self.assertEqual(cfg, {"chat_template_kwargs": {"reasoning_effort": "high", "keep": 1}})
+
+    def test_no_pairs_and_no_config_arguments_give_an_empty_mapping(self):
+        self.assertEqual(template_args({}, None), {})
+        self.assertEqual(template_args({"chat_template_kwargs": {"a": 1}}, []), {"a": 1})
+
+    def test_a_value_may_hold_an_equals_sign_and_a_quoted_value_stays_a_string(self):
+        self.assertEqual(template_args({}, ["note=a=b", 'level="3"']), {"note": "a=b", "level": "3"})
+
+    def test_a_pair_without_a_key_or_a_value_part_is_refused(self):
+        for bad in ("reasoning_effort", "=none"):
+            with self.assertRaises(ValueError):
+                template_args({}, [bad])
+
+
+class EngineVersion(unittest.TestCase):
+    def fetch(self, routes):
+        def get(url):
+            path = url.removeprefix("http://engine")
+            if path not in routes:
+                raise OSError("not found")
+            return routes[path]
+        return get
+
+    def test_the_version_route_is_read_first(self):
+        get = self.fetch({"/version": {"version": "0.33.0"}, "/props": {"build_info": "b1"}})
+        self.assertEqual(engine_version(get, "http://engine/v1/"), "0.33.0")
+
+    def test_the_build_named_under_props_is_read_when_there_is_no_version_route(self):
+        self.assertEqual(engine_version(self.fetch({"/props": {"build_info": "b12345-abc"}}), "http://engine/v1"), "b12345-abc")
+
+    def test_an_engine_with_neither_route_has_no_version(self):
+        self.assertIsNone(engine_version(self.fetch({}), "http://engine/v1"))
+        self.assertIsNone(engine_version(self.fetch({"/version": [], "/props": {}}), "http://engine/v1"))
 
 
 if __name__ == "__main__":

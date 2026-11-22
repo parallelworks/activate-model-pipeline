@@ -410,6 +410,39 @@ def continued_row(prompt: str, full: str, spec=None):
     return None
 
 
+def template_args(cfg, pairs) -> dict:
+    """The config's chat_template_kwargs with KEY=VALUE pairs from the command line applied over them.
+
+    A value that reads as JSON is taken as JSON (false, 3, "text"). Any other value is a string, so
+    reasoning_effort=none sets the string "none"."""
+    kwargs = dict(cfg.get("chat_template_kwargs") or {})
+    for pair in pairs or []:
+        key, sep, value = pair.partition("=")
+        if not key or not sep:
+            raise ValueError(f"--template-arg takes KEY=VALUE and was given {pair!r}")
+        try:
+            kwargs[key] = json.loads(value)
+        except ValueError:
+            kwargs[key] = value
+    return kwargs
+
+
+def engine_version(fetch, base):
+    """The release an engine reports about itself, or None. fetch(url) returns the parsed JSON of a GET.
+
+    vLLM answers on /version with a `version` field. The llama.cpp server has no such route and
+    names its build under `build_info` on /props."""
+    root = base.rstrip("/").removesuffix("/v1")
+    for route, key in (("/version", "version"), ("/props", "build_info")):
+        try:
+            value = fetch(root + route).get(key)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if value:
+            return value
+    return None
+
+
 def repo_path(path, root) -> str:
     """A path as text for a record: relative to the repository root when it is under it."""
     p = Path(path).resolve()
