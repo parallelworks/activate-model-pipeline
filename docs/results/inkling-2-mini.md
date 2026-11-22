@@ -4,7 +4,7 @@ Recorded on 22 November 2026 for `thinkingmachines/Inkling-2-Mini` at revision `
 
 ## Why the stages do not run
 
-The publisher's weights exist only at NVFP4 and MXFP8 precision. The transformers release in `envs/heretic` (5.23.0) has no `inkling2_loop` model type, so the evaluation, the refusal edit and the fine-tune cannot load the model. A later transformers release adds the type, and loading these precisions on the 24 GB GPU used here was not tested. The server of llama.cpp release `b12383`, the release the pipeline's serving documents name, stops on a GGUF of this model with `unknown model architecture: 'inkling2_loop'`.
+The publisher's weights exist only at NVFP4 and MXFP8 precision. The transformers release in `envs/heretic` (5.23.0) has no `inkling2_loop` model type, so the evaluation, the refusal edit and the fine-tune cannot load the model. A later transformers release adds the type, and loading these precisions on the 24 GB GPU used here was not tested. The server of llama.cpp release `b12383`, the release used for the GGUF baselines on the other results pages, stops on a GGUF of this model with `unknown model architecture: 'inkling2_loop'`.
 
 ## What was served
 

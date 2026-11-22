@@ -141,4 +141,5 @@ A config under `configs/served/` describes a model that is evaluated behind an e
 | `served.repo_id` | string | Repository of the file the engine loaded, when it is a conversion published apart from the source weights. |
 | `served.revision` | string | Full 40-character commit hash of that repository. |
 | `served.file` | string | Name of the file the engine loaded. |
-| `served.sha256` | string | SHA-256 of the file. Compare it with the file on disk before a run; no script reads it yet. |
+| `served.sha256` | string | SHA-256 of the file. `scripts/check_served.py` compares it with the file on disk. |
+| `served.engine_sha256` | string | Optional. Digest of the directory that holds the engine executable, as `scripts/check_served.py --engine` prints it. When present, `serve_gguf_check.sh` starts only a build with this digest. |

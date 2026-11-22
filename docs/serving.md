@@ -4,7 +4,7 @@ The serving path has two processes. A standard engine loads the released weights
 
 ![What the gateway does to a request, and the processes beside it](figures/serving.svg)
 
-*Status:* the gateway is unit tested against a scripted model server (`tests/test_gateway.py`) and has been run in front of vLLM 0.33.0 serving the fine-tuned Granite 4.2 3B weights, over HTTP and through the replay described below. `serve_check.sh` runs the release check, the engine and the replay as one step, `serve.sh` adds the gateway and keeps both processes up, and each has a workflow under `workflows/`. Both have been run through ACTIVATE for the 3B model. The llama.cpp server has been run by hand behind the gateway with GGUF files of the same weights at Q8_0 and Q4_K_M on CPU ([results/granite-4.2-3b.md](results/granite-4.2-3b.md)); no script or workflow starts it yet. The guard model behind an endpoint and the GGUF export stage are not written. The replay has been run with the `granite_xml` format only, and the replay script and the example deployment file are written for Granite's call syntax and control tokens. The fine-tuned Gemma 4 E4B weights were served by hand for five requests with the `gemma_tool_call` format, from the container image with the network blocked. For that format the deployment file sets `"skip_special_tokens": false` and `"stop": ["<turn|>", "<|tool_response>"]` in `upstream.extra_body`, so that the engine returns the call markers to the gateway and stops at the end of the turn.
+*Status:* the gateway is unit tested against a scripted model server (`tests/test_gateway.py`) and has been run in front of vLLM 0.33.0 serving the fine-tuned Granite 4.2 3B weights, over HTTP and through the replay described below. `serve_check.sh` runs the release check, the engine and the replay as one step, `serve.sh` adds the gateway and keeps both processes up, and each has a workflow under `workflows/`. Both have been run through ACTIVATE for the 3B model. The llama.cpp server has been run by hand behind the gateway with GGUF files of the same weights at Q8_0 and Q4_K_M on CPU ([results/granite-4.2-3b.md](results/granite-4.2-3b.md)). `serve_gguf_check.sh` starts it for the checks of one GGUF file and has been run on CPU with the Q4_K_M file and the `b12383` release build, for the knowledge section without the replay; no workflow runs that script yet, and `serve.sh` starts vLLM only. The guard model behind an endpoint and the GGUF export stage are not written. The replay has been run with the `granite_xml` format only, and the replay script and the example deployment file are written for Granite's call syntax and control tokens. The fine-tuned Gemma 4 E4B weights were served by hand for five requests with the `gemma_tool_call` format, from the container image with the network blocked. For that format the deployment file sets `"skip_special_tokens": false` and `"stop": ["<turn|>", "<|tool_response>"]` in `upstream.extra_body`, so that the engine returns the call markers to the gateway and stops at the end of the turn.
 
 ## Deployment file
 
@@ -88,7 +88,7 @@ A record made this way is not interchangeable with an evaluation record. The eng
 
 ## A model evaluated behind an engine only
 
-A model whose published weights the stages cannot load is evaluated with these two scripts alone. Its config goes under `configs/served/`. It holds the keys the scripts read (`name`, `tool_call_format`, `chat_template_kwargs`, `system_prompt`, `policy`), the source repository and revision, and a `served` block that pins the file the engine loaded (see [config.md](config.md)). The stages do not run on such a config and the workflow does not offer it. The engine is started outside the pipeline, and the scripts take its URL and served model name.
+A model whose published weights the stages cannot load is evaluated with these two scripts alone. Its config goes under `configs/served/`. It holds the keys the scripts read (`name`, `tool_call_format`, `chat_template_kwargs`, `system_prompt`, `policy`), the source repository and revision, and a `served` block that pins the file the engine loaded (see [config.md](config.md)). The stages do not run on such a config and the workflow does not offer it. `serve_gguf_check.sh` starts the engine when the file is a GGUF and a llama.cpp build is on the host (see below). An engine started another way, for example an endpoint that a platform workflow registered, is evaluated by giving the two scripts its loopback URL and served model name.
 
 ```
 envs/heretic/bin/python -I scripts/engine_eval.py configs/served/<model>.json --label stock \
@@ -128,6 +128,39 @@ With `--parse-tool-calls engine` the engine's own parser returns structured call
 ```
 pw --context <context> workflows run -i inputs.serve.mysite.json ./workflows/serve-check.yaml
 ```
+
+## Serve check for a GGUF file
+
+`serve_gguf_check.sh` runs the checks for one GGUF file behind the llama.cpp server. It takes a config under `configs/served/` and the path of the file, and `ENGINE` names the `llama-server` executable. The pipeline does not install a llama.cpp build.
+
+```
+ENGINE=<path>/llama-server ./serve_gguf_check.sh configs/served/<model>.json <file.gguf> [gpu index]
+```
+
+1. `scripts/check_served.py` compares the file's name and SHA-256 with `served.file` and `served.sha256`. When the config has `served.engine_sha256` it also compares the digest of the directory that holds the executable, and without that key it prints the digest as a note. When a check fails the script exits 6 and the engine is not started.
+2. The engine is asked for its devices. When it lists no CUDA device the script exits 2, since the same command would otherwise serve from the CPU. `ALLOW_CPU=1` starts it anyway.
+3. The engine loads the file on `127.0.0.1` with the settings in the table. The script waits on `/health`, because the server lists its model on `/v1/models` while the file is still loading.
+4. `scripts/engine_eval.py` runs the text sets and `scripts/serve_eval.py` replays the tool and safety cases. The records are `runs/<name>/engine_eval_<label>.json` and `runs/<name>/serve_eval_<label>.json`, and the script's exit code is the replay's.
+5. The engine is stopped by process ID on every exit path.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ENGINE` | none | The `llama-server` executable. |
+| `ENGINE_LIB_DIR` | none | A directory of CUDA runtime libraries, when the build ships them apart from the executable. |
+| `PORT` | `8001` | Loopback port for the engine. |
+| `CTX_SIZE` | `32768` | Context length the engine reserves. |
+| `PARALLEL` | `1` | Slots. The text sets are sent with this many workers. |
+| `GPU_LAYERS` | `all` | Layers placed on the GPU. |
+| `UBATCH_SIZE` | `256` | Micro-batch for prompt processing. |
+| `CACHE_TYPE` | `q8_0` | Precision of the key and value cache, or `none` for the engine's default. |
+| `MMPROJ` | none | A projector file to load with the model. |
+| `ALLOW_CPU` | `0` | `1` starts the engine when it lists no CUDA device. |
+| `LABEL` | `stock` | Names the records and the served model (`<name>-<label>`). |
+| `REASONING_ALLOWANCE` | `0` | Tokens added to every limit for a model that reasons before it answers. |
+| `PARSE_TOOL_CALLS` | `engine` | `engine` or `gateway`, as in the replay. |
+| `SECTIONS`, `HELDBACK` | none | Passed to `engine_eval.py`. |
+| `TEXT`, `REPLAY` | `1` | `0` skips the text sets or the replay. |
+| `OUT_DIR` | `runs/<name>` | Directory for the two records. |
 
 ## Starting a deployment
 
@@ -172,3 +205,25 @@ VLLM_USE_FLASHINFER_SAMPLER=0 HF_HUB_OFFLINE=1 envs/vllm/bin/vllm serve models/<
 *Tool calls:* without `--enable-auto-tool-choice` and `--tool-call-parser` the engine refuses a request that carries tools unless `tool_choice` is `none`. The gateway's default mode sends `none`, so neither flag is needed and the engine's parser is not in the path.
 
 *Prompts:* the engine rejects an earlier assistant tool call that has no `id`. With the wire form the gateway writes, the engine's prompt tokens equal the evaluation's for every tool and safety case.
+
+## Engine notes: llama.cpp server
+
+`ENGINE_KIND=llamacpp` in `scripts/engine.sh` starts the server with:
+
+```
+<path>/llama-server --model <file.gguf> --alias <served name> --host 127.0.0.1 --port 8001 \
+    --ctx-size 32768 --parallel 1 --jinja --flash-attn on --fit off -ngl all --ubatch-size 256 \
+    --cache-type-k q8_0 --cache-type-v q8_0
+```
+
+*Memory:* the defaults are the settings under which a 17.6 GB file with a 32,768-token context and a projector ran in about 20 GB on a 24 GB GPU ([results/inkling-2-mini.md](results/inkling-2-mini.md)). `--fit off` with `-ngl all` keeps every layer on the GPU, so no layer is moved to the CPU to make a file fit. A file too large for the GPU was not tried. On a larger GPU, `CACHE_TYPE=none` and a larger `UBATCH_SIZE` return the cache and the micro-batch to the engine's defaults.
+
+*Devices:* a build that finds no CUDA device, or whose CUDA runtime libraries are not on the library path, lists no device and serves from the CPU. The device check in the start sequence catches this, and `ENGINE_LIB_DIR` names the directory of those libraries.
+
+*Build identity:* the server reports its build on `/props`, and both evaluators record it. `served.engine_sha256` is the SHA-256 over the sorted hash and path lines of every file in the executable's directory, so it covers the shared libraries shipped beside the server and does not cover a separate `ENGINE_LIB_DIR`.
+
+*Decoding:* the server samples by its own defaults when a request names no temperature. The evaluators send temperature 0 with every request, and a deployment sets `upstream.defaults` as for vLLM.
+
+*Tool calls:* with `--jinja` the server renders the model's chat template and returns structured calls for a request that carries tools. The script's default is `PARSE_TOOL_CALLS=engine`, under which the config's `tool_call_format` applies only to a call the engine leaves in the text.
+
+*Model support:* a file whose architecture the build does not know stops at load with `unknown model architecture`, and the script prints the end of the engine's log and exits 2.
