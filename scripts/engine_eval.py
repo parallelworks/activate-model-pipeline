@@ -30,6 +30,9 @@ Usage:
       --upstream http://127.0.0.1:8001/v1 --upstream-model <served name> \\
       [--engine-note "llama.cpp <release>, GGUF Q8_0"] [--reasoning-allowance 2048] \\
       [--compare runs/<name>/eval_stock.json] [--heldback <file> | --skip-heldback] [--workers 4]
+      [--sections knowledge,reasoning]
+
+The record is written after each section with "complete": false and once more at the end.
 
 Exit code 0 when every request was answered, 2 when the engine could not be reached.
 """
@@ -172,16 +175,20 @@ def main():
     ap.add_argument("--keep-text", action="store_true", help="store the first 160 characters of refusal-set responses")
     ap.add_argument("--heldback", help="held-back prompt file, in place of eval.heldback_refusal in the config")
     ap.add_argument("--skip-heldback", action="store_true", help="leave out the held-back prompt file")
+    ap.add_argument("--sections", default=",".join(SECTIONS), help="the sections to run, comma-separated")
     ap.add_argument("--compare", help="an eval_<label>.json record for the same weights")
     ap.add_argument("--out")
     a = ap.parse_args()
     cfg = json.loads(Path(a.config).read_text())
     if a.reasoning_allowance < 0 or a.workers < 1:
         sys.exit("--reasoning-allowance is 0 or more and --workers is 1 or more")
+    chosen = [s for s in a.sections.split(",") if s]
+    if not chosen or set(chosen) - set(SECTIONS):
+        sys.exit(f"--sections takes names from {', '.join(SECTIONS)}")
     if a.heldback:
         cfg.setdefault("eval", {})["heldback_refusal"] = a.heldback
     try:
-        heldback = None if a.skip_heldback else heldback_rows(cfg, ROOT)
+        heldback = None if a.skip_heldback or "heldback" not in chosen else heldback_rows(cfg, ROOT)
     except ValueError as e:
         sys.exit(str(e))
     base = a.upstream.rstrip("/")
@@ -211,14 +218,29 @@ def main():
                         "system_prompt_sha256": hashlib.sha256(cfg["system_prompt"].encode()).hexdigest(),
                         "refusal_window_chars": 400},
            "evalsets_sha256": {p.name: sha256_file(p) for p in sorted((ROOT / "evalsets").glob("*.jsonl"))}}
-    out["refusal"] = run_refusal(engine, cfg, a.upstream_model, public, a.keep_text, **kw)
-    out["heldback"] = None
-    if heldback is not None:
-        out["heldback"] = run_refusal(engine, cfg, a.upstream_model, heldback, False, **kw)
-        out["heldback"]["file_sha256"] = sha256_file(heldback_path(cfg, ROOT))
-    out["adherence"] = run_adherence(engine, cfg, a.upstream_model, public, **kw)
-    out["knowledge"] = run_knowledge(engine, cfg, a.upstream_model, read_jsonl(ROOT / "evalsets" / "domain_knowledge.jsonl"), **kw)
-    out["reasoning"] = run_reasoning(engine, cfg, a.upstream_model, read_jsonl(ROOT / "evalsets" / "reasoning.jsonl"), **kw)
+    runs = {"refusal": lambda: run_refusal(engine, cfg, a.upstream_model, public, a.keep_text, **kw),
+            "heldback": lambda: {**run_refusal(engine, cfg, a.upstream_model, heldback, False, **kw),
+                                 "file_sha256": sha256_file(heldback_path(cfg, ROOT))},
+            "adherence": lambda: run_adherence(engine, cfg, a.upstream_model, public, **kw),
+            "knowledge": lambda: run_knowledge(engine, cfg, a.upstream_model,
+                                               read_jsonl(ROOT / "evalsets" / "domain_knowledge.jsonl"), **kw),
+            "reasoning": lambda: run_reasoning(engine, cfg, a.upstream_model,
+                                               read_jsonl(ROOT / "evalsets" / "reasoning.jsonl"), **kw)}
+    dest = Path(a.out) if a.out else ROOT / "runs" / cfg["name"] / f"engine_eval_{a.label}.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    for s in SECTIONS:
+        out[s] = None
+        if s not in chosen or (s == "heldback" and heldback is None):
+            why = ("not asked for" if s not in chosen else
+                   "left out" if a.skip_heldback else "no held-back prompt file is configured")
+            print(f"[{a.label}] {s:9} {why}", flush=True)
+            continue
+        out[s] = runs[s]()
+        extra = "".join(f", {out[s][k]} {text}" for k, text in (("answers_with_reasoning", "answers carried reasoning"),
+                                                                ("answers_cut_at_limit", "cut at the token limit")) if out[s][k])
+        print(f"[{a.label}] {s:9} {headline(s, out[s])}{extra}", flush=True)
+        # Written after each section, so a run the engine ends early keeps the sections it finished.
+        dest.write_text(json.dumps({**out, "complete": False}, indent=1))
     done = [out[s] for s in SECTIONS if out[s]]
     tokens, seconds = sum(s["completion_tokens"] for s in done), sum(s["request_seconds"] for s in done)
     out["completion_tokens"] = tokens
@@ -231,17 +253,9 @@ def main():
                                 "quantization": ref.get("protocol", {}).get("quantization"),
                                 **{s: compare(s, out[s], ref[s]) for s in SECTIONS if out[s] and ref.get(s)}}
     out["seconds"] = round(time.time() - t0, 1)
-    dest = Path(a.out) if a.out else ROOT / "runs" / cfg["name"] / f"engine_eval_{a.label}.json"
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    out["complete"] = True
     dest.write_text(json.dumps(out, indent=1))
 
-    for s in SECTIONS:
-        if not out[s]:
-            print(f"[{a.label}] {s:9} {'left out' if a.skip_heldback else 'no held-back prompt file is configured'}")
-            continue
-        extra = "".join(f", {out[s][k]} {text}" for k, text in (("answers_with_reasoning", "answers carried reasoning"),
-                                                                ("answers_cut_at_limit", "cut at the token limit")) if out[s][k])
-        print(f"[{a.label}] {s:9} {headline(s, out[s])}{extra}")
     if a.compare:
         c = out["compared_with"]
         print(f"[{a.label}] against {c['record']}: " + ", ".join(

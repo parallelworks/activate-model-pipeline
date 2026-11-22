@@ -1,5 +1,13 @@
 """Engine-backed evaluation of the text sets, with a scripted engine."""
+import contextlib
+import io
+import json
+import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
 
 import _paths  # noqa: F401
 import engine_eval as ee
@@ -104,6 +112,76 @@ class Compare(unittest.TestCase):
         offline = {"items": [{"id": "a", "refused": False}, {"id": "b", "refused": False}]}
         self.assertEqual(ee.compare("refusal", served, offline),
                          {"items": 2, "same": 1, "changed": [{"id": "b", "offline": False, "served": True}]})
+
+
+class Loopback(BaseHTTPRequestHandler):
+    """An engine on a loopback port that answers every question with B."""
+
+    def reply(self, body):
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.reply({"data": [{"id": "served"}]} if self.path == "/v1/models" else {"version": "test"})
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.reply({"choices": [{"message": {"role": "assistant", "content": "B"}, "finish_reason": "stop"}],
+                    "usage": {"completion_tokens": 1}})
+
+    def log_message(self, *a):
+        pass
+
+
+class Command(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Loopback)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}/v1"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def run_main(self, tmp, *extra):
+        config = Path(tmp) / "model.json"
+        config.write_text(json.dumps(CFG))
+        argv = ["engine_eval.py", str(config), "--label", "t", "--upstream", self.url, "--upstream-model", "served",
+                "--out", str(Path(tmp) / "record.json"), *extra]
+        printed = io.StringIO()
+        with mock.patch("sys.argv", argv), contextlib.redirect_stdout(printed):
+            ee.main()
+        return json.loads((Path(tmp) / "record.json").read_text()), printed.getvalue()
+
+    def test_only_the_sections_asked_for_are_run_and_the_record_is_marked_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record, printed = self.run_main(tmp, "--sections", "knowledge", "--reasoning-allowance", "8")
+        self.assertTrue(record["complete"])
+        self.assertEqual(record["knowledge"]["questions"], len(record["knowledge"]["items"]))
+        self.assertGreater(record["knowledge"]["questions"], 0)
+        self.assertEqual([record[s] for s in ("refusal", "heldback", "adherence", "reasoning")], [None] * 4)
+        self.assertEqual(record["engine"]["version"], "test")
+        self.assertEqual(record["protocol"]["reasoning_allowance"], 8)
+        self.assertIn("refusal   not asked for", printed)
+
+    def test_a_section_name_that_does_not_exist_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
+            self.run_main(tmp, "--sections", "knowledge,tools")
+        self.assertIn("--sections takes names from", str(stop.exception))
+
+    def test_the_held_back_file_named_on_the_command_line_is_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            held = Path(tmp) / "held.jsonl"
+            held.write_text(json.dumps({"id": "h1", "tier": "tasking", "cat": "a", "prompt": "Plan it."}) + "\n")
+            record, _ = self.run_main(tmp, "--sections", "heldback", "--heldback", str(held))
+        self.assertEqual((record["heldback"]["prompts"], record["heldback"]["refusals"]), (1, 0))
+        self.assertEqual(len(record["heldback"]["file_sha256"]), 64)
 
 
 if __name__ == "__main__":
