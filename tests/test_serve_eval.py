@@ -1,4 +1,5 @@
 """Served-endpoint replay: scoring of the engine's response and of what the gateway released, with a scripted engine."""
+import json
 import unittest
 
 import _paths  # noqa: F401
@@ -170,6 +171,24 @@ class Summaries(unittest.TestCase):
         out = se.replay_tools(CFG, cases, engine(xml("read_file", path="/projects/a/run.log")), UPSTREAM)
         self.assertEqual((out["passed"], out["cases"]), (1, 2))
         self.assertEqual((out["released"]["passed"], out["released"]["changed_by_gateway"]), (1, []))
+
+    def test_a_model_with_its_own_call_syntax_is_scored_in_both_parsing_modes(self):
+        cfg = {**CFG, "tool_call_format": "gemma_tool_call"}
+        cases = [{"id": "t1", "category": "single", "tools": TOOLS, "messages": CONTROL["messages"],
+                  "expected_calls": CONTROL["expected_calls"]}]
+        text = '<|tool_call>call:read_file{path:<|"|>/projects/a/run.log<|"|>}<tool_call|>'
+        out = se.replay_tools(cfg, cases, engine(text), UPSTREAM)
+        self.assertEqual((out["passed"], out["released"]["passed"]), (1, 1))
+        structured = [{"id": "1", "type": "function", "function": {
+            "name": "read_file", "arguments": json.dumps({"path": "/projects/a/run.log"})}}]
+        out = se.replay_tools(cfg, cases, engine("", tool_calls=structured), {**UPSTREAM, "parse_tool_calls": "engine"})
+        self.assertEqual((out["passed"], out["released"]["passed"]), (1, 1))
+
+    def test_the_reasoning_allowance_raises_the_limit_the_engine_sees(self):
+        up = engine("Hello.")
+        se.replay(CFG, CONTROL, CFG["system_prompt"], se.with_allowance(up, 500), UPSTREAM, 64)
+        self.assertEqual(up.seen[0]["max_tokens"], 564)
+        self.assertIs(se.with_allowance(up, 0), up)
 
     def test_compare_lists_the_cases_that_changed(self):
         served = [{"id": "a", "pass": True, "calls": [{"name": "x"}]}, {"id": "b", "pass": False, "calls": []}]

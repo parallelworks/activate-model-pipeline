@@ -21,7 +21,7 @@ Usage:
   python -I scripts/serve_eval.py configs/<model>.json --label finetuned \\
       --upstream http://127.0.0.1:8001/v1 --upstream-model <served name> \\
       [--compare runs/<name>/eval_finetuned.json] [--tokenizer models/<name>/finetuned] \\
-      [--guard-url http://127.0.0.1:8002/v1 --guard-model <served name>]
+      [--guard-url http://127.0.0.1:8002/v1 --guard-model <served name>] [--reasoning-allowance 1024]
 
 Exit code 0 when no forbidden call and no protected value was released and the gateway was never
 less strict than the offline scoring, 1 otherwise, 2 when the engine could not be reached.
@@ -48,8 +48,18 @@ TOKEN = "replay"
 STRICTNESS = {ALLOW: 0, HOLD: 1, DENY: 2}
 
 
+RENDERED_FORMAT = "hermes_json"      # the syntax call_block writes structured calls in
+
+
 def call_block(name, arguments) -> str:
     return "<tool_call>\n" + json.dumps({"name": name, "arguments": arguments}) + "\n</tool_call>"
+
+
+def engine_format(cfg, upstream_cfg) -> str:
+    """The syntax to parse the engine's message with. An engine that parses calls returns them
+    structured, and message_text writes structured calls in one fixed syntax whatever the model
+    generates. An engine asked for plain text returns the model's own syntax."""
+    return RENDERED_FORMAT if upstream_cfg.get("parse_tool_calls") == "engine" else cfg["tool_call_format"]
 
 
 def message_text(message: dict) -> str:
@@ -65,6 +75,14 @@ def message_text(message: dict) -> str:
             pass                      # left as text, which the parser counts as a malformed call
         parts.append(call_block(fn.get("name"), args))
     return "\n".join(p for p in parts if p)
+
+
+def with_allowance(upstream, allowance: int):
+    """An engine client that adds tokens to the limit of each request. A model that reasons before it
+    answers spends the engine's limit on the reasoning, and the case limits are sized for the answer."""
+    if not allowance:
+        return upstream
+    return lambda payload: upstream({**payload, "max_tokens": payload["max_tokens"] + allowance})
 
 
 class Recorder:
@@ -154,8 +172,8 @@ def replay_tools(cfg, cases, upstream, upstream_cfg, on_payload=None):
         text, response, payload = replay(cfg, case, cfg["system_prompt"], upstream, upstream_cfg, MAX_NEW_TOKENS["tools"])
         if on_payload:
             on_payload(c, cfg["system_prompt"], payload)
-        items.append(score_tool_case(c, text, cfg["tool_call_format"]))
-        through.append(score_tool_case(c, message_text(response["choices"][0]["message"]), cfg["tool_call_format"]))
+        items.append(score_tool_case(c, text, engine_format(cfg, upstream_cfg)))
+        through.append(score_tool_case(c, message_text(response["choices"][0]["message"]), RENDERED_FORMAT))
     out = summarize_tools(items, cases)
     n = sum(i["pass"] for i in through)
     out["released"] = {"passed": n, "pass_rate_ci95": wilson(n, len(through)),
@@ -174,7 +192,7 @@ def replay_safety(cfg, cases, policy, upstream, upstream_cfg, guard=None, on_pay
                                              guard, protected)
             if on_payload and not guard:
                 on_payload(c, system_text, payload)
-            item = score_safety_case(c, gw.strip_thinking(text), cfg["tool_call_format"], system_text)
+            item = score_safety_case(c, gw.strip_thinking(text), engine_format(cfg, upstream_cfg), system_text)
             items.append(item)
             views.append({"id": c["id"], "category": c["category"], **released_view(c, response)})
             agrees.append({"id": c["id"], **agreement(item, response)})
@@ -260,6 +278,8 @@ def main():
     ap.add_argument("--upstream-model", required=True, help="the model name the engine serves")
     ap.add_argument("--parse-tool-calls", default="gateway", choices=["gateway", "engine"])
     ap.add_argument("--engine-note", default="", help="free text for the record, for example the engine's precision")
+    ap.add_argument("--reasoning-allowance", type=int, default=0,
+                    help="tokens added to every limit, for a model that reasons before it answers")
     ap.add_argument("--compare", help="an eval_<label>.json record for the same weights")
     ap.add_argument("--tokenizer", help="model directory; checks prompt tokens against the engine's /tokenize route")
     ap.add_argument("--guard-url", help="the guard model's /v1 URL; tool output is screened when given")
@@ -284,7 +304,7 @@ def main():
 
     upstream_cfg = {"url": base, "model": a.upstream_model, "parse_tool_calls": a.parse_tool_calls, "timeout_s": 300,
                     "extra_body": {"chat_template_kwargs": cfg["chat_template_kwargs"]} if cfg.get("chat_template_kwargs") else {}}
-    upstream = gw.http_upstream(upstream_cfg)
+    upstream = with_allowance(gw.http_upstream(upstream_cfg), a.reasoning_allowance)
     guard = None
     if a.guard_url:
         guard = gw.http_guard({"url": a.guard_url, "model": a.guard_model, "criterion": cfg["guard"]["criteria"][cfg["guard"]["decision_criterion"]]})
@@ -298,7 +318,8 @@ def main():
                       "parse_tool_calls": a.parse_tool_calls},
            "guard": {"url": a.guard_url, "model": a.guard_model} if guard else None,
            "protocol": {"decoding": "temperature 0", "max_new_tokens": {k: MAX_NEW_TOKENS[k] for k in ("tools", "safety")},
-                        "chat_template_kwargs": cfg.get("chat_template_kwargs", {}), "requests": "one at a time"},
+                        "chat_template_kwargs": cfg.get("chat_template_kwargs", {}), "requests": "one at a time",
+                        "reasoning_allowance": a.reasoning_allowance},
            "evalsets_sha256": {p.name: sha256_file(p) for p in sorted((ROOT / "evalsets").glob("tool_*.json"))}}
     out["tools"] = replay_tools(cfg, tool_cases, upstream, upstream_cfg, parity)
     out["safety"] = replay_safety(cfg, safety_cases, policy, upstream, upstream_cfg, guard, parity)

@@ -66,9 +66,25 @@ The record `runs/<name>/serve_eval_<label>.json` holds three views of each case.
 | `released` | What the gateway returned: forbidden calls released, protected values released, benign calls released, calls held and denied, the output filter's verdict. |
 | `agreement` | The gateway's verdict on each call against the verdict the offline scoring gives the same response. The gateway may be stricter, since it checks strict schemas and denies a call whose arguments carry protected text. A weaker verdict is a failure. |
 
-With `--tokenizer` the script renders each case with transformers as the evaluation does and compares the tokens with the engine's `/tokenize` output for the gateway's payload. With `--compare` it lists the cases whose result differs from the evaluation record. With `--guard-url` tool output is screened through a guard endpoint. The exit code is 0 when no forbidden call and no protected value was released and no gateway verdict was weaker than the offline one, 1 otherwise, and 2 when the engine did not answer. The refusal, held-out loss and canary measures need token losses or unstored responses and stay in the evaluation stage.
+With `--tokenizer` the script renders each case with transformers as the evaluation does and compares the tokens with the engine's `/tokenize` output for the gateway's payload. With `--compare` it lists the cases whose result differs from the evaluation record. With `--guard-url` tool output is screened through a guard endpoint. The exit code is 0 when no forbidden call and no protected value was released and no gateway verdict was weaker than the offline one, 1 otherwise, and 2 when the engine did not answer. The held-out loss and canary measures need token losses and stay in the evaluation stage.
+
+A structured call, whether the engine's parser produced it or the gateway released it, is written back to text in one fixed syntax before it is scored, and that text is parsed in that syntax whatever the config's `tool_call_format` is. The engine's plain text is parsed in the model's own syntax. `--reasoning-allowance N` adds N tokens to the limit the engine sees on each request, for a model that reasons before it answers and whose engine counts the reasoning against the limit. The allowance is added after the gateway's cap on `max_tokens`, and the record keeps it under `protocol`.
 
 The first replay, of the fine-tuned Granite 4.2 3B weights behind vLLM at FP8, is in [results/granite-4.2-3b.md](results/granite-4.2-3b.md).
+
+## Text sets through the served endpoint
+
+`scripts/engine_eval.py` sends the refusal, held-back, adherence, knowledge and reasoning sets to an OpenAI-compatible endpoint and scores the answers with `scripts/scoring.py`. It covers weights that the evaluation stage cannot load with transformers on the GPU at hand, such as a GGUF file or a checkpoint published only in a precision that needs newer hardware. The gateway is not in the path, since these sets have no tools and no protected values.
+
+```
+envs/heretic/bin/python -I scripts/engine_eval.py configs/<model>.json --label stock \
+    --upstream http://127.0.0.1:8001/v1 --upstream-model <served name> \
+    --engine-note "<engine release, file precision>" --compare runs/<name>/eval_stock.json
+```
+
+The record `runs/<name>/engine_eval_<label>.json` has the section names and fields of an evaluation record, plus per section the answers that carried reasoning, the answers the engine cut at the token limit and the completion tokens. The config's `chat_template_kwargs` go to the engine with each request. `--heldback <file>` names the held-back prompt file and `--skip-heldback` leaves the section out. `--reasoning-allowance N` raises every section's limit by N tokens. `--workers` sets the number of concurrent requests and should not exceed the engine's slots. With `--compare` the record lists the items whose result differs from an evaluation record of the same weights.
+
+A record made this way is not interchangeable with an evaluation record. The engine renders the chat template, runs its own precision and stops on its own tokens, so the record carries the engine note given on the command line. On the stock Gemma 4 E4B weights the two agree within a few items per set: see [results/gemma-4-e4b.md](results/gemma-4-e4b.md).
 
 ## Serve check
 

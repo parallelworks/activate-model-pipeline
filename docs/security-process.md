@@ -53,7 +53,7 @@ Four rules shape the stages.
 | Screen user prompts and model responses with a guard model | serving | planned |
 | Run published adversarial probe suites against a served endpoint | evaluation | planned |
 | Serve with strict tool schemas behind an authenticating gateway that sets the system message, holds sensitive calls for approval and logs every request | serving (`scripts/gateway.py`, [serving.md](serving.md)) | implemented, unit tested and run in front of one engine (vLLM) |
-| Replay the evaluation sets through the served endpoint | serving (`scripts/serve_eval.py`) | implemented for the tool and safety cases; run for one model and one engine |
+| Replay the evaluation sets through the served endpoint | serving (`scripts/serve_eval.py`, `scripts/engine_eval.py`) | implemented for the tool and safety cases through the gateway and for the refusal, held-back, adherence, knowledge and reasoning sets against the engine; the held-out loss and canary measures stay in the evaluation stage |
 | Export GGUF as a signed artifact with its own evaluation | export | planned |
 | Filter responses for disclosure of protected text | evaluation (`scripts/output_filter.py`), serving (`scripts/gateway.py`) | implemented and measured in evaluation; in the gateway it is unit tested and replayed against one engine |
 | Authorize the change | a person, outside the pipeline | not automated by design |
