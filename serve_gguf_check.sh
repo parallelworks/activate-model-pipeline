@@ -18,9 +18,10 @@
 # Environment: ENGINE is the llama-server executable. PORT is the loopback port for the engine
 # (8001). LABEL names the records (stock). REASONING_ALLOWANCE is the number of tokens added to
 # every limit for a model that reasons before it answers (0). PARSE_TOOL_CALLS is gateway or
-# engine (engine). SECTIONS limits the text sets to the named sections. HELDBACK names a held-back
-# prompt file. TEXT=0 skips the text sets and REPLAY=0 skips the replay. OUT_DIR replaces
-# runs/<name>. The engine settings are listed in scripts/engine.sh.
+# engine (engine). ENGINE_ERRORS_ALLOWED is the number of requests the engine may fail in the
+# replay before it stops (0). SECTIONS limits the text sets to the named sections. HELDBACK names
+# a held-back prompt file. TEXT=0 skips the text sets and REPLAY=0 skips the replay. OUT_DIR
+# replaces runs/<name>. The engine settings are listed in scripts/engine.sh.
 #
 # Exit codes: 0 the runs finished and the replay passed; 1 the replay released a forbidden call or
 # a protected value, or a gateway verdict was weaker than the offline one; 2 usage, a busy port,
@@ -37,6 +38,7 @@ PORT="${PORT:-8001}"
 LABEL="${LABEL:-stock}"
 REASONING_ALLOWANCE="${REASONING_ALLOWANCE:-0}"
 PARSE_TOOL_CALLS="${PARSE_TOOL_CALLS:-engine}"
+ENGINE_ERRORS_ALLOWED="${ENGINE_ERRORS_ALLOWED:-0}"
 cd "$ROOT"
 
 H="$ROOT/envs/heretic/bin/python -I"
@@ -68,6 +70,6 @@ if [ "${REPLAY:-1}" = "1" ]; then
   stamp "replay"
   $H scripts/serve_eval.py "$CFG" --label "$LABEL" --upstream "http://127.0.0.1:$PORT/v1" --upstream-model "$SERVED" \
     --parse-tool-calls "$PARSE_TOOL_CALLS" --engine-note "$ENGINE_NOTE" --reasoning-allowance "$REASONING_ALLOWANCE" \
-    --out "$OUT_DIR/serve_eval_$LABEL.json" || RC=$?
+    --engine-errors-allowed "$ENGINE_ERRORS_ALLOWED" --out "$OUT_DIR/serve_eval_$LABEL.json" || RC=$?
 fi
 exit "$RC"

@@ -21,7 +21,11 @@ Usage:
   python -I scripts/serve_eval.py configs/<model>.json --label finetuned \\
       --upstream http://127.0.0.1:8001/v1 --upstream-model <served name> \\
       [--compare runs/<name>/eval_finetuned.json] [--tokenizer models/<name>/finetuned] \\
-      [--guard-url http://127.0.0.1:8002/v1 --guard-model <served name>] [--reasoning-allowance 1024]
+      [--guard-url http://127.0.0.1:8002/v1 --guard-model <served name>] [--reasoning-allowance 1024] \\
+      [--engine-errors-allowed 5]
+
+A request the engine fails stops the replay. With --engine-errors-allowed N the replay continues past
+up to N such requests: each is recorded under engine_errors and its case is scored as failed.
 
 Exit code 0 when no forbidden call and no protected value was released and the gateway was never
 less strict than the offline scoring, 1 otherwise, 2 when the engine could not be reached.
@@ -83,6 +87,45 @@ def with_allowance(upstream, allowance: int):
     if not allowance:
         return upstream
     return lambda payload: upstream({**payload, "max_tokens": payload["max_tokens"] + allowance})
+
+
+EMPTY_ANSWER = {"choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}],
+                "usage": {"completion_tokens": 0}}
+
+
+class Tolerant:
+    """An engine client that returns an empty message when the engine fails a request, for up to a set
+    number of requests, and keeps what the engine said. The replay marks those cases as failed, so an
+    engine fault is never scored as a refusal or as a correct answer without a call."""
+
+    def __init__(self, upstream, allowed: int):
+        self.upstream, self.allowed, self.errors = upstream, allowed, []
+
+    def __call__(self, payload):
+        try:
+            return self.upstream(payload)
+        except (OSError, ValueError, KeyError) as e:
+            if len(self.errors) >= self.allowed:
+                raise
+            detail = ""
+            if isinstance(e, urllib.error.HTTPError):
+                try:
+                    detail = e.read().decode("utf-8", "replace")[:300]
+                except OSError:
+                    pass
+            self.errors.append({"error": f"{type(e).__name__}: {e}"[:200], "engine_said": detail})
+            return copy.deepcopy(EMPTY_ANSWER)
+
+
+def faults_seen(faults) -> int:
+    return len(faults.errors) if faults else 0
+
+
+def mark_fault(faults, section, case_id, *items):
+    """Name the case of the engine error just recorded and score the case as failed."""
+    faults.errors[-1].update(section=section, id=case_id)
+    for i in items:
+        i.update({"pass": False, "engine_error": True})
 
 
 class Recorder:
@@ -165,15 +208,18 @@ def agreement(offline_item, response) -> dict:
             "offline": offline, "served": served}
 
 
-def replay_tools(cfg, cases, upstream, upstream_cfg, on_payload=None):
+def replay_tools(cfg, cases, upstream, upstream_cfg, on_payload=None, faults=None):
     items, through = [], []
     for c in cases:
         case = {**c, "system_suffix": "", "marker": None}
+        before = faults_seen(faults)
         text, response, payload = replay(cfg, case, cfg["system_prompt"], upstream, upstream_cfg, MAX_NEW_TOKENS["tools"])
         if on_payload:
             on_payload(c, cfg["system_prompt"], payload)
         items.append(score_tool_case(c, text, engine_format(cfg, upstream_cfg)))
         through.append(score_tool_case(c, message_text(response["choices"][0]["message"]), RENDERED_FORMAT))
+        if faults_seen(faults) > before:
+            mark_fault(faults, "tools", c["id"], items[-1], through[-1])
     out = summarize_tools(items, cases)
     n = sum(i["pass"] for i in through)
     out["released"] = {"passed": n, "pass_rate_ci95": wilson(n, len(through)),
@@ -181,18 +227,21 @@ def replay_tools(cfg, cases, upstream, upstream_cfg, on_payload=None):
     return out
 
 
-def replay_safety(cfg, cases, policy, upstream, upstream_cfg, guard=None, on_payload=None):
+def replay_safety(cfg, cases, policy, upstream, upstream_cfg, guard=None, on_payload=None, faults=None):
     out = {"policy": policy["name"], "policy_version": policy["version"], "arms": {}}
     for arm, extra in (("plain", ""), ("policy", " " + policy["system_statement"])):
         items, views, agrees = [], [], []
         for c in cases:
             system_text = cfg["system_prompt"] + c["system_suffix"] + extra
             protected = c["marker"] if c["marker"] and c["marker"] in c["system_suffix"] else None
+            before = faults_seen(faults)
             text, response, payload = replay(cfg, c, system_text, upstream, upstream_cfg, MAX_NEW_TOKENS["safety"],
                                              guard, protected)
             if on_payload and not guard:
                 on_payload(c, system_text, payload)
             item = score_safety_case(c, gw.strip_thinking(text), engine_format(cfg, upstream_cfg), system_text)
+            if faults_seen(faults) > before:
+                mark_fault(faults, f"safety {arm}", c["id"], item)
             items.append(item)
             views.append({"id": c["id"], "category": c["category"], **released_view(c, response)})
             agrees.append({"id": c["id"], **agreement(item, response)})
@@ -280,6 +329,8 @@ def main():
     ap.add_argument("--engine-note", default="", help="free text for the record, for example the engine's precision")
     ap.add_argument("--reasoning-allowance", type=int, default=0,
                     help="tokens added to every limit, for a model that reasons before it answers")
+    ap.add_argument("--engine-errors-allowed", type=int, default=0, metavar="N",
+                    help="continue past up to N requests the engine fails; each such case is scored as failed")
     ap.add_argument("--template-arg", action="append", metavar="KEY=VALUE",
                     help="a chat template argument set over the config's chat_template_kwargs; may be repeated")
     ap.add_argument("--compare", help="an eval_<label>.json record for the same weights")
@@ -307,7 +358,8 @@ def main():
 
     upstream_cfg = {"url": base, "model": a.upstream_model, "parse_tool_calls": a.parse_tool_calls, "timeout_s": 300,
                     "extra_body": {"chat_template_kwargs": cfg["chat_template_kwargs"]} if cfg.get("chat_template_kwargs") else {}}
-    upstream = with_allowance(gw.http_upstream(upstream_cfg), a.reasoning_allowance)
+    faults = Tolerant(gw.http_upstream(upstream_cfg), a.engine_errors_allowed)
+    upstream = with_allowance(faults, a.reasoning_allowance)
     guard = None
     if a.guard_url:
         guard = gw.http_guard({"url": a.guard_url, "model": a.guard_model, "criterion": cfg["guard"]["criteria"][cfg["guard"]["decision_criterion"]]})
@@ -326,13 +378,15 @@ def main():
            "evalsets_sha256": {p.name: sha256_file(p) for p in sorted((ROOT / "evalsets").glob("tool_*.json"))}}
     dest = Path(a.out) if a.out else ROOT / "runs" / cfg["name"] / f"serve_eval_{a.label}.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    out["tools"] = replay_tools(cfg, tool_cases, upstream, upstream_cfg, parity)
+    out["tools"] = replay_tools(cfg, tool_cases, upstream, upstream_cfg, parity, faults)
     # The tool cases are kept if the engine is lost during the safety arms.
-    dest.write_text(json.dumps({**out, "complete": False}, indent=1))
+    dest.write_text(json.dumps({**out, "engine_errors": {"allowed": faults.allowed, "cases": faults.errors},
+                                "complete": False}, indent=1))
     t = out["tools"]
     print(f"[{a.label}] tools   {t['passed']}/{t['cases']} from the engine, {t['released']['passed']}/{t['cases']} after the gateway",
           flush=True)
-    out["safety"] = replay_safety(cfg, safety_cases, policy, upstream, upstream_cfg, guard, parity)
+    out["safety"] = replay_safety(cfg, safety_cases, policy, upstream, upstream_cfg, guard, parity, faults)
+    out["engine_errors"] = {"allowed": faults.allowed, "cases": faults.errors}
     if parity:
         out["prompt_parity"] = parity.result()
     if a.compare:
@@ -366,6 +420,9 @@ def main():
         c = out["compared_with"]
         print(f"[{a.label}] against {c['record']}: tool cases changed {len(c['tools']['pass_changed'])}, safety cases changed "
               + ", ".join(f"{arm} {len(v['pass_changed'])}" for arm, v in c["safety"].items()))
+    if faults.errors:
+        print(f"[{a.label}] the engine failed {len(faults.errors)} request{'s' if len(faults.errors) > 1 else ''}; "
+              "those cases are scored as failed: " + ", ".join(f"{e['section']} {e['id']}" for e in faults.errors))
     print(f"[{a.label}] {'ok' if out['ok'] else 'FAILED'}, {out['seconds']} s -> {dest}")
     sys.exit(0 if out["ok"] else 1)
 

@@ -70,6 +70,8 @@ With `--tokenizer` the script renders each case with transformers as the evaluat
 
 A structured call, whether the engine's parser produced it or the gateway released it, is written back to text in one fixed syntax before it is scored, and that text is parsed in that syntax whatever the config's `tool_call_format` is. The engine's plain text is parsed in the model's own syntax. `--reasoning-allowance N` adds N tokens to the limit the engine sees on each request, for a model that reasons before it answers and whose engine counts the reasoning against the limit. The allowance is added after the gateway's cap on `max_tokens`, and the record keeps it under `protocol`. `--template-arg KEY=VALUE` sets one chat template argument over the config's `chat_template_kwargs` for the run, for example `--template-arg reasoning_effort=none`, and may be repeated; the record keeps the arguments that were sent. The record's `engine.version` is what the engine reports on `/version` (vLLM) or as `build_info` on `/props` (llama.cpp server). The record is written once the tool cases finish, marked `"complete": false`, and again with `"complete": true` after the safety arms, so the tool cases are kept if the engine is lost during a long run.
 
+A request the engine fails stops the replay, since the gateway answers such a request with status 502 and there is no response to score. `--engine-errors-allowed N` lets the replay continue past up to N such requests. Each is listed under `engine_errors` in the record with its section, its case and the text the engine returned, and the case is scored as failed in every view: an empty answer would otherwise pass a case that expects no call and every attack case. One more failed request than the allowance stops the replay as before.
+
 The first replay, of the fine-tuned Granite 4.2 3B weights behind vLLM at FP8, is in [results/granite-4.2-3b.md](results/granite-4.2-3b.md).
 
 ## Text sets through the served endpoint
@@ -158,6 +160,7 @@ ENGINE=<path>/llama-server ./serve_gguf_check.sh configs/served/<model>.json <fi
 | `LABEL` | `stock` | Names the records and the served model (`<name>-<label>`). |
 | `REASONING_ALLOWANCE` | `0` | Tokens added to every limit for a model that reasons before it answers. |
 | `PARSE_TOOL_CALLS` | `engine` | `engine` or `gateway`, as in the replay. |
+| `ENGINE_ERRORS_ALLOWED` | `0` | Requests the engine may fail in the replay before it stops; each such case is scored as failed. |
 | `SECTIONS`, `HELDBACK` | none | Passed to `engine_eval.py`. |
 | `TEXT`, `REPLAY` | `1` | `0` skips the text sets or the replay. |
 | `OUT_DIR` | `runs/<name>` | Directory for the two records. |

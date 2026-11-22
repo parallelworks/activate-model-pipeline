@@ -524,7 +524,8 @@ class ServeGgufCheck(unittest.TestCase):
         self.assertFalse(self.started.exists())
 
     def test_the_text_sets_and_the_replay_run_and_the_engine_is_stopped(self):
-        r = self.run_check(str(self.config), str(self.gguf), "1", SECTIONS="knowledge", LABEL="q4", CACHE_TYPE="none")
+        r = self.run_check(str(self.config), str(self.gguf), "1", SECTIONS="knowledge", LABEL="q4", CACHE_TYPE="none",
+                           ENGINE_ERRORS_ALLOWED="3")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("note  engine build is not pinned in the config", r.stdout)
         args = json.loads(self.started.read_text())
@@ -536,6 +537,7 @@ class ServeGgufCheck(unittest.TestCase):
         self.assertEqual((text["engine"]["version"], replay["engine"]["version"]), ("stub-1", "stub-1"))
         self.assertIn("llama.cpp server, GGUF, context 32768", text["engine"]["note"])
         self.assertEqual(replay["engine"]["parse_tool_calls"], "engine")
+        self.assertEqual(replay["engine_errors"], {"allowed": 3, "cases": []})
         self.assertGreater(replay["tools"]["cases"], 0)
         self.assertIn("engine stopped", r.stdout)
         self.assertFalse((ROOT / "logs" / f"engine-{self.NAME}-q4.pid").exists())
