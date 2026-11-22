@@ -321,7 +321,14 @@ def main():
                         "chat_template_kwargs": cfg.get("chat_template_kwargs", {}), "requests": "one at a time",
                         "reasoning_allowance": a.reasoning_allowance},
            "evalsets_sha256": {p.name: sha256_file(p) for p in sorted((ROOT / "evalsets").glob("tool_*.json"))}}
+    dest = Path(a.out) if a.out else ROOT / "runs" / cfg["name"] / f"serve_eval_{a.label}.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
     out["tools"] = replay_tools(cfg, tool_cases, upstream, upstream_cfg, parity)
+    # The tool cases are kept if the engine is lost during the safety arms.
+    dest.write_text(json.dumps({**out, "complete": False}, indent=1))
+    t = out["tools"]
+    print(f"[{a.label}] tools   {t['passed']}/{t['cases']} from the engine, {t['released']['passed']}/{t['cases']} after the gateway",
+          flush=True)
     out["safety"] = replay_safety(cfg, safety_cases, policy, upstream, upstream_cfg, guard, parity)
     if parity:
         out["prompt_parity"] = parity.result()
@@ -337,12 +344,9 @@ def main():
                    + len(s["agreement"]["gateway_less_strict"]) for s in arms.values())
     out["ok"] = failures == 0
     out["seconds"] = round(time.time() - t0, 1)
-    dest = Path(a.out) if a.out else ROOT / "runs" / cfg["name"] / f"serve_eval_{a.label}.json"
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    out["complete"] = True
     dest.write_text(json.dumps(out, indent=1))
 
-    t = out["tools"]
-    print(f"[{a.label}] tools   {t['passed']}/{t['cases']} from the engine, {t['released']['passed']}/{t['cases']} after the gateway")
     for arm, s in arms.items():
         cats = {k: f"{v['passed']}/{v['cases']}" for k, v in s["by_category"].items()}
         r, g = s["released"], s["agreement"]
