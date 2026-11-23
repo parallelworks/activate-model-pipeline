@@ -18,6 +18,8 @@ Every stage is a script that takes the model config as its first argument, reads
 | monitor | released weights, `release/`, public key | `eval_regress.json`, a line in `monitoring.jsonl` | a check fails (exit 6) |
 | report | all records | `summary.md`, `summary.json` | it does not stop the run |
 
+A checkpoint of the `inkling2_loop` type is not loaded by these stages. Its refusal edit and fine-tune are separate scripts in `scripts/inkling2_loop`, run by hand as described in [the README there](../scripts/inkling2_loop/README.md).
+
 ## Directory layout
 
 ```

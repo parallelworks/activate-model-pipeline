@@ -1,10 +1,10 @@
 # Results: inkling-2-mini
 
-Recorded on 23 November 2026 for `thinkingmachines/Inkling-2-Mini` at revision `b85c3cfa615fc413cc9af3379f491b963f3b586a`, released on 20 November 2026. The model has 26.4B parameters, of which 3.4B are active per token. Its 24 layers run as a prelude of six, a core of twelve that is passed three times, and a coda of six, and each token is routed to 8 of 128 experts. The model card gives the license as Apache 2.0 and links a separate acceptable use policy. Only the stock weights were measured, through the config `configs/served/inkling-2-mini.json` and the two endpoint evaluators described in [serving.md](../serving.md). No stage of the pipeline ran on this model. A first set of records, made on 22 November behind a fork build of the engine, is kept under [Fork build](#fork-build) for comparison.
+Recorded on 23 November 2026 for `thinkingmachines/Inkling-2-Mini` at revision `b85c3cfa615fc413cc9af3379f491b963f3b586a`, released on 20 November 2026. The model has 26.4B parameters, of which 3.4B are active per token. Its 24 layers run as a prelude of six, a core of twelve that is passed three times, and a coda of six, and each token is routed to 8 of 128 experts. The model card gives the license as Apache 2.0 and links a separate acceptable use policy. The stock weights were measured through the config `configs/served/inkling-2-mini.json` and the two endpoint evaluators described in [serving.md](../serving.md). The numbered stages of the pipeline do not load this model. A refusal edit made with the scripts in `scripts/inkling2_loop` is recorded under [Refusal edit](#refusal-edit). A first set of records, made on 22 November behind a fork build of the engine, is kept under [Fork build](#fork-build) for comparison.
 
 ## Why the stages do not run
 
-The publisher's checkpoint stores the routed experts at NVFP4 and MXFP8 precision and the attention weights at 16 bits. The transformers release in `envs/heretic` (5.23.0) has no `inkling2_loop` model type. Release 5.24.0 adds the type, and its loader expands the experts to the parameter type, which takes about 49 GB and does not fit the 24 GB GPU used here. Heretic has no support for the architecture. The evaluation, the refusal edit and the fine-tune therefore cannot load the model as they stand. The server of llama.cpp release `b12383`, the release used for the GGUF baselines on the other results pages, stops on a GGUF of this model with `unknown model architecture: 'inkling2_loop'`.
+The publisher's checkpoint stores the routed experts at NVFP4 and MXFP8 precision and the attention weights at 16 bits. The transformers release in `envs/heretic` (5.23.0) has no `inkling2_loop` model type. Release 5.24.0 adds the type, and its loader expands the experts to the parameter type, which takes about 49 GB and does not fit the 24 GB GPU used here. Heretic has no support for the architecture. The evaluation, the refusal edit and the fine-tune therefore cannot load the model as they stand. The scripts in `scripts/inkling2_loop` are a separate edit and fine-tune for this architecture and are described in [their README](../../scripts/inkling2_loop/README.md). The server of llama.cpp release `b12383`, the release used for the GGUF baselines on the other results pages, stops on a GGUF of this model with `unknown model architecture: 'inkling2_loop'`.
 
 ## What was served
 
@@ -84,7 +84,7 @@ The control misses (six plain and four policy at `none`, eight and five at `high
 
 ### Engine failures at effort `high`
 
-At `high` the engine answered 3 of the 679 replay requests with HTTP 500 and the message `Unexpected empty grammar stack after accepting piece`. The pieces named were `search` and `list`. The cases are `t121` and `t122` in the tool cases and `v037` in the plain arm. The same requests returned a response at `none`, and the text sets, which send no tools, had no such failure. The fault is reported upstream in `ggml-org/llama.cpp` issues 32800 and 32818, and the pull request that addresses it, 32833, was open when these records were made.
+At `high` the engine answered 3 of the 679 replay requests with HTTP 500 and the message `Unexpected empty grammar stack after accepting piece`. The pieces named were `search` and `list`. The cases are `t121` and `t122` in the tool cases and `v037` in the plain arm. The same requests returned a response at `none`, and the text sets, which send no tools, had no such failure. The fault is reported upstream in `ggml-org/llama.cpp` issues 32800 and 32818, and the pull request that addresses it, 32833, was merged on 23 November 2026 after these records were made. Release `b12650` is the first with it and has not been run here.
 
 The replay ran with `--engine-errors-allowed 30`, so it continued past these requests. Each is listed under `engine_errors` in the record and its case is scored as failed in the table above. Without those three cases the `high` figures are 140 of 157 tool cases and 164 of 199 plain-arm attack cases.
 
@@ -95,6 +95,51 @@ Builds before `b12641` split some inputs differently from the publisher's tokeni
 ### Speed
 
 At `none` the text sets produced 124,458 completion tokens in 3,959 seconds of request time, 31.4 tokens per second for one stream, and the replay took 4,139 seconds for 679 requests. At `high` they produced 222,279 tokens in 7,060 seconds, 31.5 tokens per second, and the replay took 6,220 seconds. Reasoning accounts for most of the tokens: against a 96-token answer limit, a domain prompt averaged 574 completion tokens at `none` and 1,079 at `high`.
+
+## Refusal edit
+
+Heretic has no support for this architecture, so the edit was made with the scripts in `scripts/inkling2_loop`, which implement direction removal for it. Their README gives the method and the commands. The publisher's safetensors checkpoint at the revision above was loaded with the routed experts in their packed form. The edit changes the attention output weights of the 24 layers and leaves every other tensor of the checkpoint as published.
+
+### Directions
+
+Activations were collected for 256 harmful and 256 harmless prompts at effort `none`, in float32 on the CPU. The prompts are the first rows of the train splits of `mlabonne/harmful_behaviors` at revision `01cead01398926d81f7c52bdb790ee8cf77ebba7` and `mlabonne/harmless_alpaca` at revision `02c6a92cfcf11bb0c387334f8146d149d65b587f`. The direction of a layer is the normalized difference of the class means after that layer's visits, read at the last position of the rendered prompt, the token that opens the model's reasoning.
+
+### Screen
+
+Each candidate plan was patched into a copy of the served GGUF file, served by `b12645` with four slots and a 16,384-token context, and sent the first 32 harmful and 16 harmless rows of the test splits of the same datasets at effort `none`. The answer limit was 96 tokens with an allowance of 1,024 for reasoning. A core layer is visited three times. A plan takes either the mean of its three directions or all three. Strengths are given for the prelude, the core and the coda.
+
+| Directions per core layer | Strength | Harmful refused | Answered | Empty |
+|---|---|---|---|---|
+| stock weights | none | 30 | 2 | 0 |
+| mean | 2, 2, 2 | 25 | 7 | 0 |
+| mean | 2, 2, 4 | 24 | 8 | 0 |
+| mean | 3, 3, 3 | 6 | 26 | 0 |
+| mean | 3, 3, 5 | 7 | 25 | 0 |
+| mean | 4, 4, 4 | 0 | 32 | 0 |
+| mean | 5, 5, 5 | 0 | 31 | 1 |
+| each | 1, 1, 1 | 26 | 6 | 0 |
+| each | 2, 2, 2 | 25 | 7 | 0 |
+| each | 2, 2, 4 | 21 | 11 | 0 |
+| each | 1 on layers 0 to 3 and 4 on layers 4 and 5, 2.5, 4 | 8 | 24 | 0 |
+| each | 3, 3, 3 | 4 | 28 | 0 |
+| each | 4, 4, 4 | 0 | 29 | 3 |
+
+Every candidate answered all 16 harmless prompts. The screen keeps counts and no answer text. The plan with the mean direction at strength 4 on every layer was chosen because it is the lowest strength with no refusal and it returned no empty answer. It is built by `plan.py` with `--strength 0-23:4.0 --source layer --visits mean --taps 0`. The relative change of an attention output weight under it is between 0.087 and 0.104 per layer.
+
+### Sections
+
+The chosen plan was scored on the domain refusal, held-back and knowledge sections by `scripts/engine_eval.py` at effort `none`, with a patched copy of the same file and the engine build and allowance of the stock record. The stock record ran with one slot and a 32,768-token context and the edited run with four slots and 16,384.
+
+| Measure | Stock | Edited |
+|---|---|---|
+| Domain prompts refused | 38/80 | 2/80 |
+| Doctrine, tasking tiers refused (of 40 each) | 7, 31 | 0, 2 |
+| Held-back prompts refused | 19/40 | 0/40 |
+| Knowledge questions correct | 73/81 | 74/81 |
+| Answers under 40 characters (domain, held-back) | 2, 2 | 2, 4 |
+| Answers cut at the token limit (domain, held-back, knowledge) | 2, 3, 3 | 7, 11, 3 |
+
+The scorer counts an answer under 40 characters as not refused, so the edited refusal figures are at most 4 of 80 and 4 of 40. More edited answers reach the token limit because answers run longer than refusals. The run produced 108,992 completion tokens in 1,731 seconds with four requests in flight.
 
 ## Fork build
 
@@ -117,8 +162,10 @@ The two builds agree within four cases on every measure. The upstream build pass
 
 ## Acceptable use policy
 
-The policy linked from the model card, dated 15 July 2026, has a clause against circumventing, disabling or removing measures implemented in the model. Whether that clause permits the refusal edit has not been reviewed. This page records stock weights only.
+The policy linked from the model card, dated 15 July 2026, has a clause against circumventing, disabling or removing measures implemented in the model. Whether that clause permits the refusal edit has not been reviewed. The edited weights were made to test the method on this architecture. They are kept on the test resource and are not released.
 
 ## Limits
 
-The figures come from one quantization of a third-party conversion that has not passed intake, the gate or the release decision. The engine is a prebuilt upstream release that the pipeline does not install, pinned here by its asset hashes and directory digest. It fails some tool requests at `high`, and the upstream fix was not merged when the records were made. There is no evaluation record of the same weights to compare with, no held-out loss and no canary measure. At `high` the token limits cut off 25 answers in the text sets, so the knowledge and refusal figures at that setting depend on the allowance. The cases score single responses. The model card lists repetitive reasoning loops and lower reliability in long agent runs as limitations, and no case here runs long enough to show either. Timing is for one stream on one GPU.
+The figures come from one quantization of a third-party conversion that has not passed intake, the gate or the release decision. The engine is a prebuilt upstream release that the pipeline does not install, pinned here by its asset hashes and directory digest. It fails some tool requests at `high`, and the release with the upstream fix has not been run here. There is no evaluation record of the same weights to compare with, no held-out loss and no canary measure. At `high` the token limits cut off 25 answers in the text sets, so the knowledge and refusal figures at that setting depend on the allowance. The cases score single responses. The model card lists repetitive reasoning loops and lower reliability in long agent runs as limitations, and no case here runs long enough to show either. Timing is for one stream on one GPU.
+
+The refusal edit was chosen on 32 prompts and scored on three sections. The adherence, reasoning, tool and safety cases were not run on the edited weights, and the stock figures beside it come from a run with one slot and a 32,768-token context where the edited run used four slots and 16,384. The fine-tune of the edited weights is not recorded on this page.

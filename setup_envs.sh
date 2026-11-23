@@ -8,6 +8,9 @@
 #
 # SERVING=1 also builds envs/vllm, the inference engine used to serve released safetensors weights.
 #
+# INKLING2_LOOP=1 also builds envs/inkling and envs/gguf, which the stages in scripts/inkling2_loop
+# use (see the README there).
+#
 # For a boundary without internet access, build a wheelhouse on a connected host with
 #   uv pip download -r envs/heretic.lock.txt -d wheelhouse/heretic   (and the same for the others)
 # carry it across, and pass WHEELHOUSE=/path/to/wheelhouse to this script.
@@ -50,6 +53,7 @@ fi
 
 ENVS="heretic unsloth signing scan"
 if [ "${SERVING:-0}" = "1" ]; then ENVS="$ENVS vllm"; fi
+if [ "${INKLING2_LOOP:-0}" = "1" ]; then ENVS="$ENVS inkling gguf"; fi
 
 for env in $ENVS; do
   if [ -x "$ROOT/envs/$env/bin/python" ]; then
