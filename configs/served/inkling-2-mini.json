@@ -18,7 +18,7 @@
     "file": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
     "sha256": "e62d463c135ffe283df8d94b279a96ca145ac128b52ce854478613045bf4de15"
   },
-  "tool_call_format": "hermes_json",
+  "tool_call_format": "inkling_invoke_json",
   "chat_template_kwargs": {
     "reasoning_effort": "high"
   },

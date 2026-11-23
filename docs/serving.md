@@ -227,6 +227,6 @@ VLLM_USE_FLASHINFER_SAMPLER=0 HF_HUB_OFFLINE=1 envs/vllm/bin/vllm serve models/<
 
 *Decoding:* the server samples by its own defaults when a request names no temperature. The evaluators send temperature 0 with every request, and a deployment sets `upstream.defaults` as for vLLM.
 
-*Tool calls:* with `--jinja` the server renders the model's chat template and returns structured calls for a request that carries tools. The script's default is `PARSE_TOOL_CALLS=engine`, under which the config's `tool_call_format` applies only to a call the engine leaves in the text.
+*Tool calls:* with `--jinja` the server renders the model's chat template and returns structured calls for a request that carries tools. The script's default is `PARSE_TOOL_CALLS=engine`, under which the config's `tool_call_format` applies only to a call the engine leaves in the text. The call markers of Inkling 2 are special tokens, and a raw completion from release `b12645` came back without them, so `inkling_invoke_json` finds calls only in text from an engine that keeps special tokens. Behind llama.cpp that model is served with the engine's parser on.
 
 *Model support:* a file whose architecture the build does not know stops at load with `unknown model architecture`, and the script prints the end of the engine's log and exits 2.

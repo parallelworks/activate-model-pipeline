@@ -46,6 +46,7 @@ Set `tool_call_format` from what the assistant turn shows:
 | A JSON object inside `<tool_call>` | `hermes_json` | none yet |
 | `name(key=value, ...)` inside `<function_calls>` | `olmo_function_calls` | `olmo-3-7b-instruct` |
 | `call:name{key:value,...}` between `<|tool_call>` and `<tool_call|>` | `gemma_tool_call` | `gemma-4-e4b` |
+| `name<|content_invoke_tool_json|>{"name": ..., "args": {...}}<|end_message|>`, one message per call | `inkling_invoke_json` | `served/inkling-2-mini` |
 
 Any other syntax needs an entry in the `FORMATS` table in `scripts/common.py` and a parser branch in `parse_tool_calls`, with tests in `tests/test_common.py`. A `FORMATS` entry holds the marker that opens a call, the pattern of a whole call, the strings at which generated text is cut, the tokens generation stops on in addition to the model's own end tokens, and whether special tokens are kept at decoding. Call markers that are special tokens (Gemma 4) need them kept, and a token after which the runtime inserts tool output (`<|tool_response>` for Gemma 4) is a stop token.
 

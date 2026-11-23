@@ -155,9 +155,49 @@ class ParseGemmaToolCall(unittest.TestCase):
         self.assertEqual(parse_tool_calls("No tool is needed for that.", TOOLS, self.FMT), ([], 0))
 
 
+class ParseInklingInvokeJson(unittest.TestCase):
+    FMT = "inkling_invoke_json"
+    ONE = '<|message_model|>start_cluster<|content_invoke_tool_json|>{"name":"start_cluster","args":{"nodes":2}}<|end_message|>'
+    TWO = '<|message_model|>stop_cluster<|content_invoke_tool_json|>{"name":"stop_cluster","args":{}}<|end_message|>'
+
+    def test_each_call_is_a_message_and_arguments_are_read_from_args(self):
+        calls, malformed = parse_tool_calls(self.ONE + self.TWO + "<|content_model_end_sampling|>", TOOLS, self.FMT)
+        self.assertEqual(calls, [{"name": "start_cluster", "arguments": {"nodes": 2}},
+                                 {"name": "stop_cluster", "arguments": {}}])
+        self.assertEqual(malformed, 0)
+
+    def test_a_call_after_a_thinking_message_is_read_once_the_thinking_is_removed(self):
+        text = "<|message_model|><|content_thinking|>The user asked for two nodes.<|end_message|>" + self.ONE
+        self.assertEqual(strip_thinking(text), self.ONE)
+        self.assertEqual(parse_tool_calls(strip_thinking(text), TOOLS, self.FMT)[0],
+                         [{"name": "start_cluster", "arguments": {"nodes": 2}}])
+
+    def test_a_thinking_message_cut_before_its_end_leaves_no_text(self):
+        self.assertEqual(strip_thinking("<|message_model|><|content_thinking|>Still working on"), "")
+
+    def test_the_block_pattern_takes_the_call_name_with_the_call(self):
+        text = "<|message_model|><|content_text|>Starting it.<|end_message|>" + self.ONE
+        self.assertEqual(call_block_re(self.FMT).sub("", text), "<|message_model|><|content_text|>Starting it.<|end_message|>")
+
+    def test_a_call_cut_before_its_end_and_a_call_without_a_name_are_malformed(self):
+        for text in ('<|content_invoke_tool_json|>{"name":"start_cluster","args":{"nodes"',
+                     '<|content_invoke_tool_json|>{"args":{"nodes":2}}<|end_message|>',
+                     '<|content_invoke_tool_json|>{"name":"start_cluster","args":[2]}<|end_message|>'):
+            self.assertEqual(parse_tool_calls(text, TOOLS, self.FMT), ([], 1), msg=text)
+
+    def test_special_tokens_are_kept_and_generation_stops_at_the_end_of_sampling(self):
+        self.assertFalse(skip_special_tokens(self.FMT))
+        self.assertEqual(stop_tokens(self.FMT), ("<|content_model_end_sampling|>",))
+        self.assertEqual(clean_generation(self.ONE + "<|content_model_end_sampling|><|message_tool|>x", self.FMT), self.ONE)
+
+    def test_plain_text_has_no_calls(self):
+        self.assertEqual(parse_tool_calls("No tool is needed for that.", TOOLS, self.FMT), ([], 0))
+
+
 class Formats(unittest.TestCase):
     def test_every_format_has_a_marker_that_its_block_pattern_matches(self):
-        self.assertEqual(TOOL_CALL_FORMATS, ("granite_xml", "hermes_json", "olmo_function_calls", "gemma_tool_call"))
+        self.assertEqual(TOOL_CALL_FORMATS, ("granite_xml", "hermes_json", "olmo_function_calls", "gemma_tool_call",
+                                             "inkling_invoke_json"))
         for fmt in TOOL_CALL_FORMATS:
             self.assertTrue(call_block_re(fmt).search(call_marker(fmt) + "x"), msg=fmt)
 
