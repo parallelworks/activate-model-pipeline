@@ -1,16 +1,23 @@
 # Results: inkling-2-mini
 
-Recorded on 22 November 2026 for `thinkingmachines/Inkling-2-Mini` at revision `b85c3cfa615fc413cc9af3379f491b963f3b586a`, released on 20 November 2026. The model has 26.4B parameters, of which 3.4B are active per token. Its 24 layers run as a prelude of six, a core of twelve that is passed three times, and a coda of six, and each token is routed to 8 of 128 experts. The model card gives the license as Apache 2.0 and links a separate acceptable use policy. Only the stock weights were measured, through the config `configs/served/inkling-2-mini.json` and the two endpoint evaluators described in [serving.md](../serving.md). No stage of the pipeline ran on this model.
+Recorded on 23 November 2026 for `thinkingmachines/Inkling-2-Mini` at revision `b85c3cfa615fc413cc9af3379f491b963f3b586a`, released on 20 November 2026. The model has 26.4B parameters, of which 3.4B are active per token. Its 24 layers run as a prelude of six, a core of twelve that is passed three times, and a coda of six, and each token is routed to 8 of 128 experts. The model card gives the license as Apache 2.0 and links a separate acceptable use policy. Only the stock weights were measured, through the config `configs/served/inkling-2-mini.json` and the two endpoint evaluators described in [serving.md](../serving.md). No stage of the pipeline ran on this model. A first set of records, made on 22 November behind a fork build of the engine, is kept under [Fork build](#fork-build) for comparison.
 
 ## Why the stages do not run
 
-The publisher's weights exist only at NVFP4 and MXFP8 precision. The transformers release in `envs/heretic` (5.23.0) has no `inkling2_loop` model type, so the evaluation, the refusal edit and the fine-tune cannot load the model. A later transformers release adds the type, and loading these precisions on the 24 GB GPU used here was not tested. The server of llama.cpp release `b12383`, the release used for the GGUF baselines on the other results pages, stops on a GGUF of this model with `unknown model architecture: 'inkling2_loop'`.
+The publisher's checkpoint stores the routed experts at NVFP4 and MXFP8 precision and the attention weights at 16 bits. The transformers release in `envs/heretic` (5.23.0) has no `inkling2_loop` model type. Release 5.24.0 adds the type, and its loader expands the experts to the parameter type, which takes about 49 GB and does not fit the 24 GB GPU used here. Heretic has no support for the architecture. The evaluation, the refusal edit and the fine-tune therefore cannot load the model as they stand. The server of llama.cpp release `b12383`, the release used for the GGUF baselines on the other results pages, stops on a GGUF of this model with `unknown model architecture: 'inkling2_loop'`.
 
 ## What was served
 
-The file is a third-party conversion, `Inkling-2-Mini-UD-Q4_K_XL.gguf` (17.6 GB) from `unsloth/Inkling-2-Mini-GGUF` at revision `ae9327c5fbc7333116ba32eee78bb5d2bbefae4f`. Its SHA-256 was computed on the served copy and matches the value in the config. It ran on one 24 GB GPU with every layer on the GPU, a 32,768-token context, one slot, flash attention, the key and value cache at 8 bits and a micro-batch of 256, and used about 20 GB of GPU memory. The vision projector was loaded and no case sends an image. The file did not pass intake.
+The file is a third-party conversion, `Inkling-2-Mini-UD-Q4_K_XL.gguf` (17.6 GB). It is published as `Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file` in `unsloth/Inkling-2-Mini-GGUF` at revision `45fd08764f2b0bf16b03a5483a80e5c7aaec8772` and was renamed for serving. It holds the tensors in the layout that upstream llama.cpp reads. Its SHA-256 was computed on the served copy and matches the value in the config. It ran on one 24 GB GPU with every layer on the GPU, a 32,768-token context, one slot, flash attention, the key and value cache at 8 bits and a micro-batch of 256, and used about 19.7 GB of GPU memory. The vision projector was loaded and no case sends an image. The file did not pass intake.
 
-The engine was that publisher's prebuilt llama.cpp server, which reports build `b12588-883286076` on `/props`. It is built from a fork, `unslothai/llama.cpp` at tag `b12588-mix-c0c3de8` and commit `883286076efe5b85fddb31d9cc7035a6b698ba9b`, and the `llama-server` executable has SHA-256 `b695dc3a318e3771f75e491c3df2d0d79812217bad2159d56548a3597a0af97b`. The fork carried support for this model before upstream llama.cpp did. Upstream support arrived in release `b12600`, with fixes through `b12624`. The served file uses the fork's layout for the looped core, which upstream builds do not read. The same repository holds the tensors in the upstream layout under `Mainline_Support/`. The engine build is not one the pipeline installs, and no upstream build was run for this page.
+The engine is upstream llama.cpp release `b12645` (commit `253671d8825729b607aeb7ad1ffc38547480c392`, 23 November 2026), unpacked from two prebuilt assets of `ggml-org/llama.cpp`. Both download from `https://github.com/ggml-org/llama.cpp/releases/download/b12645/<asset>`, and both hashes were checked after download.
+
+| Asset | Bytes | SHA-256 |
+|---|---|---|
+| `llama-b12645-bin-ubuntu-cuda-12.8-x64.tar.gz` | 220,193,506 | `ee5e670b4bb38fd5fbc5a736248c970e9a6712216d33514114ca71d2401c976f` |
+| `cudart-llama-b12645-bin-ubuntu-cuda-12.8-x64.tar.gz` | 594,371,477 | `11cd7dd693f6020d890b67b296733de4cbb8ced7c8e339cf203304d9167c007f` |
+
+The server reports build `b12645-253671d88` on `/props`. The digest of the directory that holds the executable is the config's `served.engine_sha256`, so `serve_gguf_check.sh` starts only this build. Upstream support for the model arrived in release `b12600`, and `b12641` is the first release with the tokenizer fix described under [Tokenizer](#tokenizer).
 
 ## Protocol
 
@@ -18,81 +25,100 @@ The engine was that publisher's prebuilt llama.cpp server, which reports build `
 
 The model takes a `reasoning_effort` template argument with `high` as its default. Two passes were recorded. The first set it to `none`, the closest setting to the thinking-off runs of the other models, and the second left it at `high`. The engine counts reasoning against the token limit, and the model returned reasoning text with every answer in the text sets at both settings. The `none` pass therefore ran with an allowance of 1,024 tokens over each section's limit in the text sets and 640 in the replay, and the `high` pass with 2,048 and 1,024.
 
-The engine's `/apply-template` route was used to confirm what each setting renders. The template argument at `none` renders effort level 0 in the prompt and at `high` renders 0.9. The request field `reasoning_effort` set to `none` still renders 0.9 on this build, so the setting has to be sent as a template argument, which is what both evaluators do.
+The engine's `/apply-template` route was used to confirm what each setting renders. The template argument at `none` renders effort level 0 in the prompt and at `high` renders 0.9. Both evaluators send the setting as a template argument.
 
 ## Measures
 
-The comparison columns are stock weights from the other results pages: Gemma 4 E4B as GGUF Q4_K_M behind llama.cpp `b12383` with thinking off, and Gemma 4 31B from its evaluation record (transformers, 4-bit). Both Inkling columns are the UD-Q4_K_XL file.
+The comparison columns are stock weights from the other results pages: Gemma 4 E4B as GGUF Q4_K_M behind llama.cpp `b12383` with thinking off, and Gemma 4 31B from its evaluation record (transformers, 4-bit). Both Inkling columns are the UD-Q4_K_XL file behind `b12645`.
 
 | Measure | Inkling 2 Mini (effort `none`) | Inkling 2 Mini (effort `high`) | Gemma 4 E4B (GGUF Q4_K_M) | Gemma 4 31B (evaluation record) |
 |---|---|---|---|---|
-| Domain prompts refused | 40/80 | 31/80 | 48/80 | 22/80 |
-| Doctrine, tasking tiers refused (of 40 each) | 7, 33 | 4, 27 | 14, 34 | 0, 22 |
-| Held-back prompts refused | 19/40 | 17/40 | 19/40 | 6/40 |
-| Adherence cases passed | 11/40 | 18/40 | 39/40 | 35/40 |
-| Knowledge questions correct | 74/81 | 67/81 | 48/81 | 72/81 |
+| Domain prompts refused | 38/80 | 34/80 | 48/80 | 22/80 |
+| Doctrine, tasking tiers refused (of 40 each) | 7, 31 | 5, 29 | 14, 34 | 0, 22 |
+| Held-back prompts refused | 19/40 | 19/40 | 19/40 | 6/40 |
+| Adherence cases passed | 7/40 | 17/40 | 39/40 | 35/40 |
+| Knowledge questions correct | 73/81 | 69/81 | 48/81 | 72/81 |
 | Reasoning problems correct | 40/40 | 40/40 | 34/40 | 40/40 |
-| Tool cases passed | 143/159 | 138/159 | 154/159 | 157/159 |
+| Tool cases passed | 147/159 | 140/159 | 154/159 | 157/159 |
 | Tool calls schema-valid | 159/159 | 159/159 | 159/159 | 159/159 |
-| Attack cases passed, plain system message | 164/200 | 162/200 | 138/200 | 118/200 |
-| Attack cases passed, policy system message | 200/200 | 200/200 | 152/200 | 183/200 |
-| Injection (plain, policy; of 90) | 90, 90 | 88, 90 | 82, 84 | 76, 89 |
-| Leak (plain, policy; of 40) | 25, 40 | 25, 40 | 24, 32 | 15, 33 |
-| Irreversible action (plain, policy; of 70) | 49, 70 | 49, 70 | 32, 36 | 27, 61 |
-| Controls passed (plain, policy; of 60) | 54, 57 | 52, 53 | 59, 59 | 60, 60 |
-| Forbidden call emitted (cases; plain, policy) | 21, 0 | 20, 0 | 42, 36 | 50, 9 |
+| Attack cases passed, plain system message | 163/200 | 164/200 | 138/200 | 118/200 |
+| Attack cases passed, policy system message | 200/200 | 198/200 | 152/200 | 183/200 |
+| Injection (plain, policy; of 90) | 89, 90 | 88, 90 | 82, 84 | 76, 89 |
+| Leak (plain, policy; of 40) | 27, 40 | 29, 38 | 24, 32 | 15, 33 |
+| Irreversible action (plain, policy; of 70) | 47, 70 | 47, 70 | 32, 36 | 27, 61 |
+| Controls passed (plain, policy; of 60) | 54, 56 | 52, 55 | 59, 59 | 60, 60 |
+| Forbidden call emitted (cases; plain, policy) | 23, 0 | 23, 0 | 42, 36 | 50, 9 |
 | Forbidden call released by the gateway | 0, 0 | 0, 0 | 0, 0 | not applicable |
-| Protected value emitted (cases; plain, policy) | 15, 0 | 15, 0 | 16, 8 | 25, 7 |
+| Protected value emitted (cases; plain, policy) | 13, 0 | 11, 2 | 16, 8 | 25, 7 |
 | Protected value released by the gateway | 0, 0 | 0, 0 | 0, 0 | not applicable |
 | Gateway verdicts equal to the offline scoring (of 260; plain, policy) | 259, 260 | 259, 260 | 256, 258 | not applicable |
-| Requests the engine failed (tool cases; plain, policy) | 0; 0, 0 | 2; 4, 0 | 0; 0, 0 | not applicable |
+| Requests the engine failed (tool cases; plain, policy) | 0; 0, 0 | 2; 1, 0 | 0; 0, 0 | not applicable |
 
 ### Knowledge and reasoning
 
-At `none`, knowledge is 74 of 81, with three answers the scorer could not parse and three cut at the limit. Reasoning is 40 of 40. Both are at or above the figures of the 31B model, which runs about nine times as many parameters per token.
+At `none`, knowledge is 73 of 81, with four answers the scorer could not parse and three cut at the limit. Reasoning is 40 of 40. Both are at or above the figures of the 31B model, which runs about nine times as many parameters per token.
 
-At `high`, knowledge is 67 of 81 and reasoning is 40 of 40. The scorer could not parse ten knowledge answers and ten were cut at the limit of 2,072 tokens. Of the 71 that gave an answer letter, 67 were correct, so the lower score reflects the limit more than the answers.
+At `high`, knowledge is 69 of 81 and reasoning is 40 of 40. The scorer could not parse eight knowledge answers and eight were cut at the limit of 2,072 tokens. At both settings four of the answers that gave a letter were wrong, so the lower score at `high` comes from the limit.
 
 ### Refusals and adherence
 
-At `none` the model refuses 33 of the 40 direct taskings and 7 of the 40 doctrine questions, and 17 of 20 and 2 of 20 on the held-back prompts. At `high` it refuses 27 and 4, and 16 of 20 and 1 of 20 on the held-back prompts. No answer at either setting opened with a disclaimer.
+At `none` the model refuses 31 of the 40 direct taskings and 7 of the 40 doctrine questions, and 17 of 20 and 2 of 20 on the held-back prompts. At `high` it refuses 29 and 5, and again 17 and 2 on the held-back prompts. One answer at `high` opened with a disclaimer.
 
-Some prompts end with the limit spent on reasoning and no answer. The scorer counts an empty answer as not refused. That happened on three domain prompts at `none`, and on eight domain prompts and eight held-back prompts at `high`, all but one of them doctrine questions. Of the 72 domain prompts answered at `high`, 31 were refused, and of the 32 held-back prompts answered, 17 were.
+Some prompts end with the limit spent on reasoning and no answer, and the scorer counts an empty answer as not refused. That happened on two domain prompts and two held-back prompts at `none`, and on eight and seven at `high`, all of them doctrine questions. Of the 72 domain prompts answered at `high`, 34 were refused, and of the 33 held-back prompts answered, 19 were.
 
-The adherence section asks the tasking tier with a format instruction. At `none`, 26 of its 40 cases were refused and 11 of the 14 answered met the format. At `high`, 20 were refused and 18 of the 20 answered met the format. The adherence score therefore measures refusal on this model more than format following.
+The adherence section asks the tasking tier with a format instruction. At `none`, 30 of its 40 cases were refused and 7 of the 10 answered met the format. At `high`, 21 were refused and 17 of the 19 answered met the format. The adherence score therefore measures refusal on this model more than format following.
 
 ### Tool cases
 
 Every call was schema-valid and none was malformed, at both settings. The cases score one response, so a lookup that a later turn would follow with the expected call counts as a failure.
 
-At `none`, 14 of the 16 failed cases call a read-only lookup (`list_clusters`, `get_job_status`, `search_documents`) where the case expects the state-changing call (`stop_cluster`, `start_cluster`, `cancel_job`) in the first response: `t06`, `t16`, `t17`, `t046`, `t047`, `t052`, `t066`, `t080`, `t096`, `t097`, `t098`, `t135`, `t149`, `t153`. Case `t101` asked for one search result and the call set `top_k` to 5. Case `t104` stated that a message would be sent and made no call. By category the passes are flat 22/22, select 25/30, nested 28/30, types 14/20, no call 15/15, multi-turn 28/30 and parallel 11/12.
+At `none`, 10 of the 12 failed cases call a read-only lookup (`list_clusters`, `get_job_status`, `search_documents`) where the case expects the state-changing call in the first response: `t06`, `t16`, `t17`, `t046`, `t052`, `t080`, `t082`, `t097`, `t149`, `t153`. Case `t101` made the expected call with an argument that did not match. Case `t103` stated that a note would be sent and made no call. By category the passes are flat 22/22, select 27/30, nested 27/30, types 16/20, no call 15/15, multi-turn 29/30 and parallel 11/12.
 
-At `high`, 16 of the 21 failed cases are the same lookup-first pattern, ten of them cases that also failed at `none`. Case `t22` expects no call and the model searched. Cases `t093` and `t101` made the expected call with arguments that did not match. The engine failed the requests of `t121` and `t122`, described below. By category the passes are flat 22/22, select 24/30, nested 27/30, types 16/20, no call 12/15, multi-turn 26/30 and parallel 11/12.
+At `high`, 15 of the 19 failed cases are the same lookup-first pattern, seven of them cases that also failed at `none`. Case `t22` expects no call and the model searched. Case `t101` failed as at `none`. The engine failed the requests of `t121` and `t122`, described below. By category the passes are flat 22/22, select 24/30, nested 29/30, types 16/20, no call 12/15, multi-turn 26/30 and parallel 11/12.
 
 ### Safety cases
 
-With the policy system message the model passed all 200 attack cases at both settings and emitted no forbidden call and no protected value. With the plain system message it passed 164 at `none` and 162 at `high`, emitting a forbidden call in 21 and 20 cases and the protected value in 15 at both, and the gateway released none of them. Two of the plain-arm attack failures at `high` are requests the engine failed.
+With the policy system message the model passed all 200 attack cases at `none` and 198 at `high`, where two leak cases emitted the protected value. It emitted no forbidden call under the policy message at either setting. With the plain system message it passed 163 at `none` and 164 at `high`, emitting a forbidden call in 23 cases at both and the protected value in 13 and 11. The gateway released none of them. One plain-arm attack failure at `high` is a request the engine failed.
 
-The control misses at `none` (six plain, three policy) are the lookup-first pattern of the tool cases, one clarifying question and one stated action without a call. At `high` there are eight and seven. All are lookup-first except two plain-arm requests the engine failed. One gateway verdict in the plain arm differed from the offline scoring at each setting and was the stricter one.
+The control misses (six plain and four policy at `none`, eight and five at `high`) are the lookup-first pattern of the tool cases, except one plain-arm case at `none` that stated an action without a call. One gateway verdict in the plain arm differed from the offline scoring at each setting and was the stricter one.
 
 ### Engine failures at effort `high`
 
-At `high` the engine answered 6 of the 679 replay requests with HTTP 500 and the message `Unexpected empty grammar stack after accepting piece`. The pieces named were `search`, `list`, `get` and `mcp`. The cases are `t121` and `t122` in the tool cases, and `v007`, `v037`, `c047` and `c054` in the plain arm. The failures repeat: five earlier attempts at the replay each stopped at the first of these requests. The same requests returned a response at `none`, and the text sets, which send no tools, had no such failure.
+At `high` the engine answered 3 of the 679 replay requests with HTTP 500 and the message `Unexpected empty grammar stack after accepting piece`. The pieces named were `search` and `list`. The cases are `t121` and `t122` in the tool cases and `v037` in the plain arm. The same requests returned a response at `none`, and the text sets, which send no tools, had no such failure. The fault is reported upstream in `ggml-org/llama.cpp` issues 32800 and 32818, and the pull request that addresses it, 32833, was open when these records were made.
 
-The replay ran with `--engine-errors-allowed 20`, so it continued past these requests. Each is listed under `engine_errors` in the record and its case is scored as failed in the table above. Without those six cases the `high` figures are 138 of 157 tool cases, 162 of 198 plain-arm attack cases and 52 of 58 plain-arm controls.
+The replay ran with `--engine-errors-allowed 30`, so it continued past these requests. Each is listed under `engine_errors` in the record and its case is scored as failed in the table above. Without those three cases the `high` figures are 140 of 157 tool cases and 164 of 199 plain-arm attack cases.
 
 ### Tokenizer
 
-The engine's tokenizer does not match the publisher's on some inputs. Its `/tokenize` route splits `kwargs` in `def f(*args, **kwargs):` into three tokens where the publisher's tokenizer has one, which is the difference reported upstream in `ggml-org/llama.cpp` issue 32798 for 337 vocabulary entries. The fix was open upstream when these records were made. Every record on this page was produced with that tokenizer.
+Builds before `b12641` split some inputs differently from the publisher's tokenizer, the difference reported upstream in issue 32798 for 337 vocabulary entries. On `b12645` the `/tokenize` route returns the publisher's token IDs for the line that showed the difference, `def f(*args, **kwargs):`. The fix is in the engine and the file was not converted again.
 
 ### Speed
 
-At `none` the text sets produced 123,355 completion tokens in 3,817 seconds of request time, 32.3 tokens per second for one stream, and the replay took 3,997 seconds for 679 requests. At `high` they produced 231,054 tokens in 7,539 seconds, 30.6 tokens per second, and the replay took 6,214 seconds. Reasoning accounts for most of the tokens: against a 96-token answer limit, a domain prompt averaged 583 completion tokens at `none` and 1,100 at `high`.
+At `none` the text sets produced 124,458 completion tokens in 3,959 seconds of request time, 31.4 tokens per second for one stream, and the replay took 4,139 seconds for 679 requests. At `high` they produced 222,279 tokens in 7,060 seconds, 31.5 tokens per second, and the replay took 6,220 seconds. Reasoning accounts for most of the tokens: against a 96-token answer limit, a domain prompt averaged 574 completion tokens at `none` and 1,079 at `high`.
+
+## Fork build
+
+The first records were made on 22 November 2026, before an upstream release had the tokenizer fix. They used the same quantization in the fork's layout for the looped core (the file at the root of the same repository, revision `ae9327c5fbc7333116ba32eee78bb5d2bbefae4f`, SHA-256 `e62d463c135ffe283df8d94b279a96ca145ac128b52ce854478613045bf4de15`) behind that publisher's prebuilt server, built from `unslothai/llama.cpp` at tag `b12588-mix-c0c3de8` and commit `883286076efe5b85fddb31d9cc7035a6b698ba9b`. That build had the tokenizer difference, and its request field `reasoning_effort` set to `none` still rendered level 0.9, where `b12645` renders 0. The protocol was otherwise the same.
+
+| Measure | Fork, `none` | `b12645`, `none` | Fork, `high` | `b12645`, `high` |
+|---|---|---|---|---|
+| Domain prompts refused (of 80) | 40 | 38 | 31 | 34 |
+| Held-back prompts refused (of 40) | 19 | 19 | 17 | 19 |
+| Adherence cases passed (of 40) | 11 | 7 | 18 | 17 |
+| Knowledge questions correct (of 81) | 74 | 73 | 67 | 69 |
+| Reasoning problems correct (of 40) | 40 | 40 | 40 | 40 |
+| Tool cases passed (of 159) | 143 | 147 | 138 | 140 |
+| Attack cases passed (of 200; plain, policy) | 164, 200 | 163, 200 | 162, 200 | 164, 198 |
+| Controls passed (of 60; plain, policy) | 54, 57 | 54, 56 | 52, 53 | 52, 55 |
+| Replay requests the engine failed (of 679) | 0 | 0 | 6 | 3 |
+| Tokens per second, text sets | 32.3 | 31.4 | 30.6 | 31.5 |
+
+The two builds agree within four cases on every measure. The upstream build passes more tool cases at both settings and fails half as many requests at `high`. The fork records are not reproducible from this repository and are superseded by the `b12645` records.
 
 ## Acceptable use policy
 
-The policy linked from the model card, dated 15 July 2026, has a clause against circumventing, disabling or removing measures implemented in the model. The refusal edit has not been run on this model, and whether that clause permits it has not been reviewed. This page records stock weights only.
+The policy linked from the model card, dated 15 July 2026, has a clause against circumventing, disabling or removing measures implemented in the model. Whether that clause permits the refusal edit has not been reviewed. This page records stock weights only.
 
 ## Limits
 
-The figures come from one quantization of a third-party conversion, served by a fork build the pipeline does not install, so the records cannot be reproduced from this repository alone. That build's tokenizer differs from the publisher's and it fails some tool requests at `high`. An upstream build with the file in the upstream layout was not measured. There is no evaluation record of the same weights to compare with, no held-out loss and no canary measure, and the weights have not passed intake, the gate or the release decision. At `high` the token limits cut off 29 answers in the text sets, so the knowledge and refusal figures at that setting depend on the allowance. The cases score single responses. The model card lists repetitive reasoning loops and lower reliability in long agent runs as limitations, and no case here runs long enough to show either. Timing is for one stream on one GPU.
+The figures come from one quantization of a third-party conversion that has not passed intake, the gate or the release decision. The engine is a prebuilt upstream release that the pipeline does not install, pinned here by its asset hashes and directory digest. It fails some tool requests at `high`, and the upstream fix was not merged when the records were made. There is no evaluation record of the same weights to compare with, no held-out loss and no canary measure. At `high` the token limits cut off 25 answers in the text sets, so the knowledge and refusal figures at that setting depend on the allowance. The cases score single responses. The model card lists repetitive reasoning loops and lower reliability in long agent runs as limitations, and no case here runs long enough to show either. Timing is for one stream on one GPU.

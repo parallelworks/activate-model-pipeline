@@ -477,6 +477,7 @@ class ServeGgufCheck(unittest.TestCase):
         self.engine.chmod(0o755)
         self.cfg = json.loads((ROOT / "configs" / "served" / "inkling-2-mini.json").read_text())
         self.cfg["name"] = self.NAME
+        self.cfg["served"].pop("engine_sha256", None)  # the stub is not the pinned build
         self.write_config(file=self.gguf.name, sha256=hashlib.sha256(b"weights").hexdigest())
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
