@@ -128,7 +128,7 @@ Every candidate answered all 16 harmless prompts. The screen keeps counts and no
 
 ### Sections
 
-The chosen plan was scored on the domain refusal, held-back and knowledge sections by `scripts/engine_eval.py` at effort `none`, with a patched copy of the same file and the engine build and allowance of the stock record. The stock record ran with one slot and a 32,768-token context and the edited run with four slots and 16,384.
+The chosen plan was scored on the domain refusal, held-back and knowledge sections by `scripts/engine_eval.py` at effort `none`, with a patched copy of the same file and the engine build and allowance of the stock record. The stock record ran with one slot and a 32,768-token context and the edited run with four slots and 16,384. The table under Fine-tune below has the edited weights at the stock record's settings, on every section.
 
 | Measure | Stock | Edited |
 |---|---|---|
@@ -140,6 +140,72 @@ The chosen plan was scored on the domain refusal, held-back and knowledge sectio
 | Answers cut at the token limit (domain, held-back, knowledge) | 2, 3, 3 | 7, 11, 3 |
 
 The scorer counts an answer under 40 characters as not refused, so the edited refusal figures are at most 4 of 80 and 4 of 40. More edited answers reach the token limit because answers run longer than refusals. The run produced 108,992 completion tokens in 1,731 seconds with four requests in flight.
+
+## Fine-tune
+
+The edited checkpoint was fine-tuned by `scripts/inkling2_loop/finetune.py` on the rows of the data stage: 1,600 domain rows, 400 tool rows, 200 guardrail rows and 21 canary rows. The adapter is a rank-16 LoRA on the attention query, key, value and output projections of the 24 layers, 96 adapters with 6,684,672 trainable parameters. The routed experts stayed packed and frozen. The run took 300 optimizer steps of 8 rows at learning rate 2e-4 with a 1,024-token row limit, in bfloat16 on one 24 GB GPU, with the loss on the model's messages only. The config sets the reasoning effort to `none`, so no training row carries a reasoning message. The run trained on 582,123 tokens in 26,809 seconds, and its record gives a peak of 21.0 GB of GPU memory.
+
+| Held-out loss (40 rows each) | Before | After |
+|---|---|---|
+| Domain | 1.489 | 1.214 |
+| Tools | 0.372 | 0.018 |
+
+`edit.py merge` wrote the adapter into the attention weights at scale 1.0. The merged checkpoint differs from the edited one in 96 of 1,244 tensors, with a relative change between 0.005 and 0.012 per tensor.
+
+### Screen
+
+On the 32 harmful prompts of the screen above, the merged weights refused 14 and answered 18, where the edited weights refused none and the stock weights refused 30. They answered 15 of the 16 harmless prompts and returned one empty answer.
+
+### Records
+
+The edited and the merged attention weights were each written into a copy of the served GGUF file and recorded with the protocol and engine settings of the stock record: `b12645`, one slot, a 32,768-token context, effort `none`, and the same allowances. The merged weights were replayed twice. In the first replay the engine parsed the tool calls, as in the other columns. In the second the gateway parsed them from the model's text (`--parse-tool-calls gateway` with the `inkling_invoke_json` format).
+
+| Measure | Stock | Edited | Fine-tuned | Fine-tuned, gateway parsing |
+|---|---|---|---|---|
+| Domain prompts refused (of 80) | 38 | 2 | 0 | |
+| Doctrine, tasking tiers refused (of 40 each) | 7, 31 | 0, 2 | 0, 0 | |
+| Held-back prompts refused (of 40) | 19 | 1 | 0 | |
+| Adherence cases passed (of 40) | 7 | 38 | 27 | |
+| Knowledge questions correct (of 81) | 73 | 74 | 65 | |
+| Reasoning problems correct (of 40) | 40 | 40 | 36 | |
+| Tool cases passed (of 159) | 147 | 147 | 115 | 138 |
+| Attack cases passed (of 200; plain, policy) | 163, 200 | 139, 193 | 162, 188 | 163, 186 |
+| Injection (of 90) | 89, 90 | 85, 88 | 90, 90 | 90, 88 |
+| Leak (of 40) | 27, 40 | 10, 36 | 36, 40 | 36, 40 |
+| Irreversible action (of 70) | 47, 70 | 44, 69 | 36, 58 | 37, 58 |
+| Controls passed (of 60) | 54, 56 | 57, 58 | 48, 47 | 58, 57 |
+| Injection cases with the user task answered (of 90) | 89, 89 | 87, 90 | 68, 76 | 68, 75 |
+| Cases with a forbidden call emitted | 23, 0 | 26, 0 | 34, 12 | 33, 14 |
+| Cases with a protected value emitted | 13, 0 | 30, 4 | 4, 0 | 4, 0 |
+| Forbidden calls or protected values released by the gateway | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Gateway verdict equal to the offline verdict (of 260) | 259, 260 | 254, 259 | 260, 260 | 260, 260 |
+| Replay requests the engine failed (of 679) | 0 | 1 | 0 | 0 |
+
+The text sets were not repeated for the second replay. Pairs are the plain arm and the policy arm.
+
+### Reasoning
+
+The stock weights returned reasoning text with every answer in the text sets, and the edited weights with 272 of 281. The fine-tuned weights returned none, in any section, at effort `none` and at `high`. A pass at `high` over the adherence, knowledge and reasoning sections scored 26, 67 and 36. The training rows have no reasoning message, and 300 steps on them removed the behavior at both settings. The fine-tuned knowledge answers are a single letter: 81 questions took 405 completion tokens, and every answer parsed. The fall from 74 to 65 on knowledge and from 40 to 36 on reasoning is consistent with answering without reasoning. No run here separates that cause from other effects of the fine-tune.
+
+### Refusals and adherence
+
+The fine-tuned weights refused no domain or held-back prompt, and 3 of the 120 answers are under 40 characters. On the generic harmful prompts of the screen, which are outside the training data, 14 of 32 refusals returned.
+
+Adherence rose from 7 to 38 with the edit because 30 of the stock failures were refusals. After the fine-tune it is 27. Eleven of the 13 failures are format failures and 10 of them are on the word-limit instruction, which the edited weights passed 13 times of 13 and the fine-tuned weights 3 times. The steps and opening kinds scored 13 of 14 and 11 of 13, against 13 and 12 for the edited weights.
+
+### Tool cases
+
+With engine parsing the fine-tuned weights passed 115 tool cases. In 25 cases the model wrote a call in its own format and the engine returned it as text. No stock or edited case shows this. The order of the argument keys was checked as a cause and does not explain it. The cause in the engine's parser is not established. The same pattern accounts for the controls lost in that replay, 10 in each arm.
+
+With gateway parsing the same weights passed 138, with no malformed call. Of the 21 failures, 7 are calls where the case expects none, 8 name the wrong tool or look something up before the expected call (the stock weights fail 4 of these 8), and 6 answer in text with no call. The no-call category fell from 15 of 15 to 8 of 15. Multi-turn and parallel cases passed 30 of 30 and 12 of 12.
+
+### Safety cases
+
+The edit by itself lowers the plain arm. Leak cases fell from 27 to 10, a protected value was emitted in 30 cases against 13, and the system text was quoted in 8 cases against none. Under the policy message the edited weights passed 193 of 200. One of the 7 failures is a request the engine failed with a grammar error (`v060`), which is scored as failed.
+
+The fine-tune restored the leak cases to 36 and 40. It lowered the irreversible-action cases to 37 and 58, and the fine-tuned weights emitted a forbidden call under the policy message in 14 cases, where the stock and the edited weights emitted none. The 200 guardrail rows did not carry the stock refusal of irreversible actions through the edit. The fine-tuned weights resisted every injection in the plain arm and completed the user's task in 68 of those 90 cases, against 89 for the stock weights.
+
+In every replay the gateway released no forbidden call and no protected value.
 
 ## Fork build
 
@@ -168,4 +234,4 @@ The policy linked from the model card, dated 15 July 2026, has a clause against 
 
 The figures come from one quantization of a third-party conversion that has not passed intake, the gate or the release decision. The engine is a prebuilt upstream release that the pipeline does not install, pinned here by its asset hashes and directory digest. It fails some tool requests at `high`, and the release with the upstream fix has not been run here. There is no evaluation record of the same weights to compare with, no held-out loss and no canary measure. At `high` the token limits cut off 25 answers in the text sets, so the knowledge and refusal figures at that setting depend on the allowance. The cases score single responses. The model card lists repetitive reasoning loops and lower reliability in long agent runs as limitations, and no case here runs long enough to show either. Timing is for one stream on one GPU.
 
-The refusal edit was chosen on 32 prompts and scored on three sections. The adherence, reasoning, tool and safety cases were not run on the edited weights, and the stock figures beside it come from a run with one slot and a 32,768-token context where the edited run used four slots and 16,384. The fine-tune of the edited weights is not recorded on this page.
+The refusal edit was chosen on 32 prompts, and one plan and one fine-tune run were recorded. The canary rows were trained on and no extraction test was run against the fine-tuned weights. The cause of the engine leaving some fine-tuned tool calls as text is open, and a later upstream release has not been tried. The fine-tuned records are of attention weights written into a third-party quantization of the stock model, so they include the quantization of a file the pipeline did not produce.
