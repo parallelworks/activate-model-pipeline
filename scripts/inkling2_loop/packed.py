@@ -4,7 +4,9 @@ The publisher stores the expert weights at 4 bits (NVFP4) and 8 bits (MXFP8). Th
 loader expands them to the parameter dtype, which takes about 49 GB for this model. This module
 keeps the packed bytes on the device and expands one expert at the moment a token is routed to
 it, so the model fits a 24 GB GPU for forward passes and for adapter training on the attention
-weights. The expert weights cannot be trained through this module.
+weights. On a GPU with room for every expert at 16 bits, `keep_expanded` keeps each expert once it
+has been expanded, which removes the expansion from every later pass. The expert weights cannot be
+trained through this module.
 
 Formats, as stored in the checkpoint:
   NVFP4  weight: uint8, two E2M1 codes per byte with the even element in the low four bits;
@@ -44,6 +46,8 @@ class PackedExperts(nn.Module):
         self.act_fn = port.Inkling2LoopSoftcappedSwiGLU(config)
         self.out_dtype = torch.bfloat16
         self.checkpoint = False  # set for adapter training on a GPU with little free memory
+        self.keep_expanded = False  # set on a GPU with room for every expert at 16 bits (about 49 GB)
+        self._expanded = {}
         self._is_hf_initialized = True  # nothing to initialize; the port's hook expects expert parameters
 
     def attach(self, name, weight, scale, amax=None, denominator=None):
@@ -85,9 +89,19 @@ class PackedExperts(nn.Module):
     def down(self, expert):
         return self.expand("w2", expert).to(self.out_dtype)
 
-    def apply_expert(self, states, expert):
+    def weights(self, expert):
+        """The expert's gate and up rows and its down matrix, expanded, or kept from an earlier pass."""
+        if self.keep_expanded:
+            key = int(expert)
+            if key not in self._expanded:
+                with torch.no_grad():
+                    self._expanded[key] = (self.gate_up(expert), self.down(expert))
+            return self._expanded[key]
         with torch.no_grad():
-            gate_up, down = self.gate_up(expert), self.down(expert)
+            return self.gate_up(expert), self.down(expert)
+
+    def apply_expert(self, states, expert):
+        gate_up, down = self.weights(expert)
         gate, up = F.linear(states, gate_up).chunk(2, dim=-1)
         return F.linear(self.act_fn(gate, up), down)
 

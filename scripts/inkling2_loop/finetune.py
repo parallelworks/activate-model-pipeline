@@ -71,10 +71,28 @@ class LoRA(nn.Module):
         return self.base(x) + delta.to(x.dtype)
 
 
+def template_kwargs(cfg, rec):
+    """The config's chat template arguments, with a row's own (e.g. its reasoning effort) on top."""
+    return {**cfg.get("chat_template_kwargs", {}), **rec.get("chat_template_kwargs", {})}
+
+
+def layer_set(spec, n):
+    """Layer indexes from "all" or a list such as "4-23" or "0-3,8"."""
+    if spec in (None, "", "all"):
+        return set(range(n))
+    out = set()
+    for part in str(spec).split(","):
+        lo, _, hi = part.partition("-")
+        out.update(range(int(lo), int(hi or lo) + 1))
+    if not out <= set(range(n)):
+        raise SystemExit(f"finetune.lora_layers {spec}: the model has layers 0 to {n - 1}")
+    return out
+
+
 def render(tok, cfg, rec):
     msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
     text = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
-                                   **cfg.get("chat_template_kwargs", {}))
+                                   **template_kwargs(cfg, rec))
     return with_generation_prefix(text, cfg.get("generation_prefix"))
 
 
@@ -132,6 +150,8 @@ def arguments(argv=None):
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--expert-checkpoint", action="store_true",
                     help="recompute each expert in the backward pass and keep no expanded expert weight in the graph")
+    ap.add_argument("--keep-expanded", action="store_true",
+                    help="keep every expert at 16 bits once expanded (about 49 GB more GPU memory, much faster passes)")
     ap.add_argument("--save-every", type=int, default=50)
     ap.add_argument("--logit-chunk", type=int, default=512)
     ap.add_argument("--token-budget", type=int, default=0,
@@ -210,9 +230,18 @@ def main(argv=None):
     layers = model.model.language_model.layers
     generator = torch.Generator().manual_seed(ft["seed"])
     adapters = {}
+    modules = ft.get("lora_modules", list(TARGETS))
+    if not set(modules) <= set(TARGETS):
+        raise SystemExit(f"finetune.lora_modules: each is one of {', '.join(TARGETS)}")
+    chosen = layer_set(ft.get("lora_layers"), len(layers))
     for i, layer in enumerate(layers):
         layer.mlp.experts.checkpoint = a.expert_checkpoint
+        layer.mlp.experts.keep_expanded = a.keep_expanded
+        if i not in chosen:
+            continue
         for module, name in TARGETS.items():
+            if module not in modules:
+                continue
             holder = getattr(layer.self_attn, module)
             holder.linear = LoRA(holder.linear, ft["lora_r"], ft["lora_alpha"], generator)
             adapters[CHECKPOINT_KEY.format(i, name)] = holder.linear
@@ -368,8 +397,8 @@ def main(argv=None):
 
     record = {
         "stage": "finetune", "tool": f"stage-owned LoRA, torch {torch.__version__}, transformers {transformers.__version__}",
-        "base": Path(a.model_dir).name, "method": "LoRA on the attention query, key, value and output projections; "
-        "experts kept packed and frozen", "settings": ft, "device": a.device, "dtype": a.dtype,
+        "base": Path(a.model_dir).name, "method": f"LoRA on the attention {', '.join(modules)} projections of layers "
+        f"{ft.get('lora_layers', 'all')}; experts kept packed and frozen", "settings": ft, "device": a.device, "dtype": a.dtype,
         "rows": len(rows), "tool_rows": by_source.get("tools", 0),
         "tool_fraction": round(by_source.get("tools", 0) / len(rows), 3), "rows_by_source": by_source,
         "response_mask": mask, "trained_tokens": trained, "skipped_over_length": skipped,
@@ -377,7 +406,7 @@ def main(argv=None):
         "steps": steps, "final_train_loss": round(sum(losses) / len(losses), 4), "loss_curve": curve,
         "heldout_before": before, "heldout_after": after,
         "train_seconds": round(train_seconds, 1), "peak_gpu_memory_gb": round(peak, 2) if peak else None,
-        "expert_checkpoint": a.expert_checkpoint, "token_budget": a.token_budget or None, "forward_passes": passes,
+        "expert_checkpoint": a.expert_checkpoint, "keep_expanded": a.keep_expanded, "token_budget": a.token_budget or None, "forward_passes": passes,
         "adapter": "adapter.safetensors",
         "total_seconds": round(time.time() - t_start, 1),
     }

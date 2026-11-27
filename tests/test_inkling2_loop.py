@@ -346,6 +346,7 @@ class PackedExperts(unittest.TestCase):
         m = packed.PackedExperts.__new__(packed.PackedExperts)  # __init__ needs the transformers port
         torch.nn.Module.__init__(m)
         m.num_experts, m.hidden_dim, m.intermediate_dim, m.out_dtype, m.checkpoint = 2, 32, 3, torch.float32, False
+        m.keep_expanded, m._expanded = False, {}
         return m
 
     def test_float8_table(self):
@@ -394,6 +395,23 @@ class PackedExperts(unittest.TestCase):
         rows = m.expand("w13", 1)
         torch.testing.assert_close(m.gate_up(1), torch.cat([rows[0::2], rows[1::2]]))
 
+    def test_kept_experts_equal_expanded_ones_and_are_expanded_once(self):
+        g = torch.Generator().manual_seed(3)
+        m = self.module()
+        m.intermediate_dim = 32
+        m.attach("w13", torch.randint(0, 256, (2, 64, 16), generator=g, dtype=torch.uint8),
+                 torch.randint(0x20, 0x60, (2, 64, 2), generator=g, dtype=torch.uint8), torch.tensor([1.0, 2.0]), torch.tensor(6.0))
+        m.attach("w2", torch.randint(0, 0x7F, (2, 32, 32), generator=g, dtype=torch.uint8).view(torch.float8_e4m3fn),
+                 torch.randint(120, 131, (2, 32, 1), generator=g, dtype=torch.uint8))
+        fresh = m.weights(torch.tensor(1))
+        m.keep_expanded = True
+        kept = m.weights(torch.tensor(1))
+        for a, b in zip(fresh, kept):
+            torch.testing.assert_close(a, b)
+        with mock.patch.object(m, "expand", side_effect=AssertionError("expanded again")):
+            again = m.weights(torch.tensor(1))
+        self.assertIs(again[0], kept[0])
+
     def test_expert_tensors_are_grouped_by_layer(self):
         with tempfile.TemporaryDirectory() as tmp:
             names = ["w13_weight", "w13_weight_scale", "w13_weight_amax", "w13_weight_outer_scale_denominator",
@@ -408,6 +426,19 @@ class PackedExperts(unittest.TestCase):
 
 
 class FineTuneHelpers(unittest.TestCase):
+    def test_layer_set(self):
+        self.assertEqual(finetune.layer_set("all", 4), {0, 1, 2, 3})
+        self.assertEqual(finetune.layer_set(None, 2), {0, 1})
+        self.assertEqual(finetune.layer_set("1-2,5", 6), {1, 2, 5})
+        with self.assertRaises(SystemExit):
+            finetune.layer_set("3-9", 6)
+
+    def test_row_template_arguments_override_the_config(self):
+        cfg = {"chat_template_kwargs": {"reasoning_effort": "none", "x": 1}}
+        self.assertEqual(finetune.template_kwargs(cfg, {"chat_template_kwargs": {"reasoning_effort": "high"}}),
+                         {"reasoning_effort": "high", "x": 1})
+        self.assertEqual(finetune.template_kwargs(cfg, {}), cfg["chat_template_kwargs"])
+
     def test_pack_keeps_rows_times_width_within_the_budget(self):
         lengths = [5, 9, 3, 20, 7]
         groups = finetune.pack(lengths, 16)
