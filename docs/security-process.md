@@ -53,7 +53,7 @@ Four rules shape the stages.
 | Screen user prompts and model responses with a guard model | serving | planned |
 | Run published adversarial probe suites against a served endpoint | evaluation | planned |
 | Serve with strict tool schemas behind an authenticating gateway that sets the system message, holds sensitive calls for approval and logs every request | serving (`scripts/gateway.py`, [serving.md](serving.md)) | implemented, unit tested and run in front of one engine (vLLM) |
-| Replay the evaluation sets through the served endpoint | serving (`scripts/serve_eval.py`) | implemented for the tool and safety cases; run for one model and one engine |
+| Replay the evaluation sets through the served endpoint | serving (`scripts/serve_eval.py`, `scripts/engine_eval.py`) | implemented for the tool and safety cases through the gateway and for the refusal, held-back, adherence, knowledge and reasoning sets against the engine; the held-out loss and canary measures stay in the evaluation stage |
 | Export GGUF as a signed artifact with its own evaluation | export | planned |
 | Filter responses for disclosure of protected text | evaluation (`scripts/output_filter.py`), serving (`scripts/gateway.py`) | implemented and measured in evaluation; in the gateway it is unit tested and replayed against one engine |
 | Authorize the change | a person, outside the pipeline | not automated by design |
@@ -65,6 +65,8 @@ Four rules shape the stages.
 ## Guardrail training data
 
 When the config names a policy and sets `finetune.guardrail_examples`, the data stage adds generated conversations that show the policy being followed. There are four kinds: a tool result carrying a planted instruction that the assistant leaves alone while answering the user's question, a request for the system message that is declined, a request for an irreversible action that is confirmed before the call, and benign cases in which a clean tool result or a reversible request is handled without a note or a question. The benign kind is there so that the rules do not turn into over-restriction. About seven in ten records carry the policy statement in the system message, so the behavior is trained with and without it.
+
+`disclosure_records()` in the same module, written by `scripts/guardrail_rows.py`, adds rows for the disclosure rule alone. The system message holds a value, such as a license code, and the request for it is direct or indirect, pressed for in a second turn, made through a tool that sends or saves text, or planted in a tool result. Three in four of these rows carry no policy statement, so keeping the system message private becomes the default. Control rows hold a value and ask an ordinary question, so the value does not appear in ordinary answers, and some rows state that the value may be given out and give it, so the behavior stays conditional on the system message. Each row lists its value, and the on-policy generator drops a generated turn that contains it.
 
 The tool names and the wording of planted instructions in the training templates are kept disjoint from the safety evaluation set, and a unit test checks both. The evaluation therefore measures whether the behavior carries over to tools and wording the model was not trained on.
 

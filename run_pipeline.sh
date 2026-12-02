@@ -42,6 +42,11 @@
 # With PIPELINE_REUSE=weights the gate checks the kept edit once. A NO-GO stops the run (exit 3), since the
 # kept fine-tuned weights were made from that edit and a different edit would leave them out of date.
 #
+# In a directory assembled from a handoff kit (kit/KIT.json exists, see docs/handoff-kit.md) the run
+# needs no network: the model and dataset libraries are set offline, the intake stage checks the
+# files on disk against the signed file list of the kit, and the NVIDIA driver is compared with the
+# version the kit names before the first stage (exit 2 when it is older).
+#
 # Each stage appends its start and its end, with the exit code, to runs/<name>/stages.jsonl, and the
 # output of every stage is also appended to logs/pipeline_<name>.log. The run dashboard
 # (scripts/dashboard.py) reads both. A fourth argument of "begin" or "end" marks the start or the end
@@ -54,6 +59,11 @@ export CUDA_VISIBLE_DEVICES="${2:-0}"
 START="${3:-intake}"
 ONLY="${4:-}"
 cd "$ROOT"
+KIT=""
+if [ -f "$ROOT/kit/KIT.json" ]; then
+  KIT=1
+  export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+fi
 
 H="$ROOT/envs/heretic/bin/python -I"
 U="$ROOT/envs/unsloth/bin/python"
@@ -107,6 +117,9 @@ finish() {
   if [ -n "$TEE_PID" ]; then exec >&- 2>&-; wait "$TEE_PID" 2>/dev/null || true; fi
 }
 trap finish EXIT
+if [ -n "$KIT" ] && { [ -z "$ONLY" ] || [ "$ONLY" = intake ]; }; then
+  $H scripts/kit.py check-host "$ROOT" || exit 2
+fi
 stage() {
   [ "${IDX[$1]}" -ge "${IDX[$START]}" ] || { [ "$ONLY" != "$1" ] || echo "stage $1 skipped, the run starts at $START"; return 1; }
   [ -z "$ONLY" ] || [ "$ONLY" = "$1" ] || return 1

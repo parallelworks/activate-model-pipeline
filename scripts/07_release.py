@@ -221,9 +221,19 @@ def file_acceptance(intake, released: dict):
     return checks
 
 
-def pipeline_version():
+def pipeline_version(root=ROOT):
+    """The commit of the pipeline: from the kit record in a directory assembled from a kit, else from git."""
+    record = Path(root) / "kit" / "KIT.json"
+    if record.is_file():
+        kit = json.loads(record.read_text())
+        return {"commit": kit["pipeline"]["commit"], "uncommitted_changes": kit["pipeline"].get("uncommitted_changes"),
+                "source": "handoff kit record; the repository files are checked against the kit file list at intake"}
+
     def git(*args):
-        r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+        try:
+            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+        except OSError:   # no git on this host
+            return ""
         return r.stdout.strip() if r.returncode == 0 else ""
     head = git("rev-parse", "HEAD")
     return {"commit": head or "unknown", "uncommitted_changes": bool(git("status", "--porcelain")) if head else None}

@@ -1,8 +1,10 @@
 """Consistency of the committed configs and evaluation sets, and the checks that need no network."""
+import hashlib
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -54,6 +56,33 @@ class Configs(unittest.TestCase):
                     self.assertGreaterEqual(count_limit(limit, 100), 0)
                 self.assertIsInstance(cfg["gate"]["max_attempts"], int)
                 self.assertGreaterEqual(cfg["gate"]["max_attempts"], 1)
+
+
+class ServedConfigs(unittest.TestCase):
+    """A config under configs/served/ describes a model that is evaluated behind an engine and does not
+    go through the stages. It holds what the two endpoint evaluators read and names the served file."""
+
+    def test_every_served_config_names_its_source_and_the_served_file(self):
+        configs = sorted((ROOT / "configs" / "served").glob("*.json"))
+        self.assertTrue(configs)
+        whole = {p.stem for p in (ROOT / "configs").glob("*.json")}
+        for path in configs:
+            with self.subTest(config=path.name):
+                cfg = json.loads(path.read_text())
+                self.assertEqual(path.stem, cfg["name"])
+                # Records go to runs/<name>/, so a served-only model does not share a name with a pipeline model.
+                self.assertNotIn(cfg["name"], whole)
+                self.assertTrue(HASH.fullmatch(cfg["revision"]))
+                self.assertIn(cfg["repo_id"].split("/")[0], cfg["approved_publishers"])
+                self.assertIn(cfg["tool_call_format"], TOOL_CALL_FORMATS)
+                self.assertTrue(cfg["system_prompt"])
+                self.assertIsInstance(cfg.get("chat_template_kwargs", {}), dict)
+                self.assertTrue(json.loads((ROOT / cfg["policy"]).read_text())["system_statement"])
+                served = cfg["served"]
+                self.assertTrue(HASH.fullmatch(served["revision"]))
+                self.assertRegex(served["sha256"], r"^[0-9a-f]{64}$")
+                self.assertTrue(served["engine"] and served["repo_id"] and served["file"])
+                self.assertFalse(set(cfg) & {"heretic", "gate", "finetune", "release", "datasets"})
 
 
 class EvalSets(unittest.TestCase):
@@ -383,6 +412,138 @@ class ServeCheck(unittest.TestCase):
                 declared = set(re.findall(r"^      (\w+):$", text, re.M))
                 self.assertEqual(used, declared)
                 self.assertIn(call, text)
+
+
+STUB_ENGINE = r"""#!{python} -I
+# A stand-in for the llama.cpp server: lists a CUDA device unless STUB_NO_CUDA is set, and answers
+# every chat request with B.
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+args = sys.argv[1:]
+if "--list-devices" in args:
+    print("Available devices:\n  " + ("(none)" if os.environ.get("STUB_NO_CUDA") else "CUDA0: stub (24000 MiB, 24000 MiB free)"))
+    sys.exit(0)
+value = lambda flag: args[args.index(flag) + 1]
+open(os.environ["STUB_STARTED"], "w").write(json.dumps(args))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, body, status=200):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self.reply({{"status": "ok"}})
+        elif self.path == "/v1/models":
+            self.reply({{"data": [{{"id": value("--alias")}}]}})
+        elif self.path == "/props":
+            self.reply({{"build_info": "stub-1"}})
+        else:
+            self.reply({{"error": "not found"}}, 404)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.reply({{"choices": [{{"message": {{"role": "assistant", "content": "B"}}, "finish_reason": "stop"}}],
+                    "usage": {{"prompt_tokens": 1, "completion_tokens": 1}}}})
+
+    def log_message(self, *a):
+        pass
+
+
+ThreadingHTTPServer(("127.0.0.1", int(value("--port"))), Handler).serve_forever()
+"""
+
+
+class ServeGgufCheck(unittest.TestCase):
+    """serve_gguf_check.sh with a stand-in for the llama.cpp server."""
+
+    NAME = "serve-gguf-test"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        tmp = Path(self.tmp.name)
+        self.gguf, self.config, self.started = tmp / "model-Q4.gguf", tmp / "cfg.json", tmp / "started"
+        self.gguf.write_bytes(b"weights")
+        (tmp / "build").mkdir()
+        self.engine = tmp / "build" / "llama-server"
+        self.engine.write_text(STUB_ENGINE.format(python=sys.executable))
+        self.engine.chmod(0o755)
+        self.cfg = json.loads((ROOT / "configs" / "served" / "inkling-2-mini.json").read_text())
+        self.cfg["name"] = self.NAME
+        self.cfg["served"].pop("engine_sha256", None)  # the stub is not the pinned build
+        self.write_config(file=self.gguf.name, sha256=hashlib.sha256(b"weights").hexdigest())
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = str(s.getsockname()[1])
+        self.addCleanup(lambda: [f.unlink() for f in (ROOT / "logs").glob(f"engine-{self.NAME}-*")])
+
+    def write_config(self, **served):
+        self.cfg["served"].update(served)
+        self.config.write_text(json.dumps(self.cfg))
+
+    def run_check(self, *args, **env):
+        return subprocess.run([str(ROOT / "serve_gguf_check.sh"), *args], cwd=ROOT, capture_output=True, text=True, timeout=300,
+                              env={"PATH": "/usr/bin:/bin", "ENGINE": str(self.engine), "PORT": self.port,
+                                   "STUB_STARTED": str(self.started), "OUT_DIR": str(Path(self.tmp.name) / "out"), **env})
+
+    def test_missing_arguments_and_a_missing_engine_exit_2(self):
+        for args in ((), (str(self.config),), (str(self.config), "no-such.gguf")):
+            with self.subTest(args=args):
+                r = self.run_check(*args)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("usage: ENGINE=<llama-server> serve_gguf_check.sh", r.stdout)
+        r = self.run_check(str(self.config), str(self.gguf), ENGINE="")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("ENGINE is not set", r.stdout)
+
+    def test_a_changed_file_stops_before_the_engine_starts(self):
+        self.write_config(sha256="0" * 64)
+        r = self.run_check(str(self.config), str(self.gguf))
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+        self.assertIn("FAIL  file hash equals the config's", r.stdout)
+        self.assertNotIn("engine start", r.stdout)
+        self.assertFalse(self.started.exists())
+
+    def test_an_engine_build_other_than_the_pinned_one_stops_before_the_engine_starts(self):
+        self.write_config(engine_sha256="0" * 64)
+        r = self.run_check(str(self.config), str(self.gguf))
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+        self.assertIn("FAIL  engine build digest equals the config's", r.stdout)
+        self.assertFalse(self.started.exists())
+
+    def test_an_engine_that_lists_no_cuda_device_is_not_started(self):
+        r = self.run_check(str(self.config), str(self.gguf), STUB_NO_CUDA="1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("the engine lists no CUDA device for GPU 0", r.stdout)
+        self.assertFalse(self.started.exists())
+
+    def test_the_text_sets_and_the_replay_run_and_the_engine_is_stopped(self):
+        r = self.run_check(str(self.config), str(self.gguf), "1", SECTIONS="knowledge", LABEL="q4", CACHE_TYPE="none",
+                           ENGINE_ERRORS_ALLOWED="3")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("note  engine build is not pinned in the config", r.stdout)
+        args = json.loads(self.started.read_text())
+        self.assertEqual(args[:8], ["--model", str(self.gguf), "--alias", f"{self.NAME}-q4", "--host", "127.0.0.1", "--port", self.port])
+        self.assertNotIn("--cache-type-k", args)
+        out = Path(self.tmp.name) / "out"
+        text, replay = (json.loads((out / f"{stage}_q4.json").read_text()) for stage in ("engine_eval", "serve_eval"))
+        self.assertTrue(text["complete"])
+        self.assertEqual((text["engine"]["version"], replay["engine"]["version"]), ("stub-1", "stub-1"))
+        self.assertIn("llama.cpp server, GGUF, context 32768", text["engine"]["note"])
+        self.assertEqual(replay["engine"]["parse_tool_calls"], "engine")
+        self.assertEqual(replay["engine_errors"], {"allowed": 3, "cases": []})
+        self.assertGreater(replay["tools"]["cases"], 0)
+        self.assertIn("engine stopped", r.stdout)
+        self.assertFalse((ROOT / "logs" / f"engine-{self.NAME}-q4.pid").exists())
+        with socket.socket() as s:
+            self.assertNotEqual(s.connect_ex(("127.0.0.1", int(self.port))), 0)
 
 
 class Serve(unittest.TestCase):

@@ -1,0 +1,29 @@
+# Container image that holds the stage environments, one virtual environment per lock file.
+# Built by packaging/build_images.sh, which stages the lock files and the uv binary beside this file.
+Bootstrap: docker
+From: {{ BASE }}
+
+%arguments
+    BASE=ubuntu:24.04
+    ENVS=heretic unsloth signing scan vllm
+
+%files
+    locks /opt/pipeline/locks
+    uv /usr/local/bin/uv
+
+%post
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    # gcc, the C library headers and the Python headers are run-time needs: the fine-tune of some
+    # model families runs Triton kernels, and Triton builds a small helper library at first use.
+    apt-get install -y --no-install-recommends ca-certificates openssl python3.12 python3.12-venv \
+        gcc libc6-dev python3.12-dev
+    rm -rf /var/lib/apt/lists/*
+    for env in {{ ENVS }}; do
+        uv venv --python /usr/bin/python3.12 /opt/pipeline/envs/$env
+        uv pip install --no-cache --python /opt/pipeline/envs/$env/bin/python -r /opt/pipeline/locks/$env.lock.txt
+    done
+    rm /usr/local/bin/uv
+
+%labels
+    pipeline.envs {{ ENVS }}

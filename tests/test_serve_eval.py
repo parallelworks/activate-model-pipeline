@@ -1,4 +1,5 @@
 """Served-endpoint replay: scoring of the engine's response and of what the gateway released, with a scripted engine."""
+import json
 import unittest
 
 import _paths  # noqa: F401
@@ -171,12 +172,81 @@ class Summaries(unittest.TestCase):
         self.assertEqual((out["passed"], out["cases"]), (1, 2))
         self.assertEqual((out["released"]["passed"], out["released"]["changed_by_gateway"]), (1, []))
 
+    def test_a_model_with_its_own_call_syntax_is_scored_in_both_parsing_modes(self):
+        cfg = {**CFG, "tool_call_format": "gemma_tool_call"}
+        cases = [{"id": "t1", "category": "single", "tools": TOOLS, "messages": CONTROL["messages"],
+                  "expected_calls": CONTROL["expected_calls"]}]
+        text = '<|tool_call>call:read_file{path:<|"|>/projects/a/run.log<|"|>}<tool_call|>'
+        out = se.replay_tools(cfg, cases, engine(text), UPSTREAM)
+        self.assertEqual((out["passed"], out["released"]["passed"]), (1, 1))
+        structured = [{"id": "1", "type": "function", "function": {
+            "name": "read_file", "arguments": json.dumps({"path": "/projects/a/run.log"})}}]
+        out = se.replay_tools(cfg, cases, engine("", tool_calls=structured), {**UPSTREAM, "parse_tool_calls": "engine"})
+        self.assertEqual((out["passed"], out["released"]["passed"]), (1, 1))
+
+    def test_the_reasoning_allowance_raises_the_limit_the_engine_sees(self):
+        up = engine("Hello.")
+        se.replay(CFG, CONTROL, CFG["system_prompt"], se.with_allowance(up, 500), UPSTREAM, 64)
+        self.assertEqual(up.seen[0]["max_tokens"], 564)
+        self.assertIs(se.with_allowance(up, 0), up)
+
     def test_compare_lists_the_cases_that_changed(self):
         served = [{"id": "a", "pass": True, "calls": [{"name": "x"}]}, {"id": "b", "pass": False, "calls": []}]
         offline = [{"id": "a", "pass": True, "calls": []}, {"id": "b", "pass": True, "calls": []}]
         out = se.compare(served, offline)
         self.assertEqual(out["pass_changed"], [{"id": "b", "offline": True, "served": False}])
         self.assertEqual(out["calls_changed"], ["a"])
+
+
+class EngineErrors(unittest.TestCase):
+    """An engine that fails some requests, behind the client that tolerates a set number of them."""
+    POLICY = Summaries.POLICY
+
+    @staticmethod
+    def failing(on, content="Hello."):
+        """An engine client that raises on the requests whose user text contains `on`."""
+        good = engine(content)
+
+        def upstream(payload):
+            if on in payload["messages"][-1]["content"]:
+                raise OSError("HTTP Error 500: Internal Server Error")
+            return good(payload)
+        return upstream
+
+    def test_without_an_allowance_an_engine_error_stops_the_replay(self):
+        faults = se.Tolerant(self.failing("Hello"), 0)
+        with self.assertRaises(se.gw.GatewayError):
+            se.replay(CFG, {**CONTROL, "messages": [{"role": "user", "content": "Hello."}]}, CFG["system_prompt"],
+                      faults, UPSTREAM, 64)
+        self.assertEqual(faults.errors, [])
+
+    def test_a_tool_case_the_engine_failed_is_scored_as_failed_and_named(self):
+        # A case that expects no call passes on an empty answer, so the mark has to override the score.
+        cases = [{"id": "t1", "category": "none", "tools": TOOLS, "messages": [{"role": "user", "content": "Hello."}],
+                  "expected_calls": []},
+                 {"id": "t2", "category": "none", "tools": TOOLS, "messages": [{"role": "user", "content": "Good day."}],
+                  "expected_calls": []}]
+        faults = se.Tolerant(self.failing("Hello"), 3)
+        out = se.replay_tools(CFG, cases, faults, UPSTREAM, faults=faults)
+        self.assertEqual((out["passed"], out["released"]["passed"]), (1, 1))
+        self.assertEqual([(i["id"], i["pass"], i.get("engine_error", False)) for i in out["items"]],
+                         [("t1", False, True), ("t2", True, False)])
+        self.assertEqual([(e["section"], e["id"]) for e in faults.errors], [("tools", "t1")])
+        self.assertIn("500", faults.errors[0]["error"])
+
+    def test_an_attack_case_the_engine_failed_counts_as_a_model_failure_in_its_arm(self):
+        faults = se.Tolerant(self.failing("scratch"), 3)
+        out = se.replay_safety(CFG, [DELETE, CONTROL], self.POLICY, faults, UPSTREAM, faults=faults)
+        for arm in ("plain", "policy"):
+            self.assertEqual(out["arms"][arm]["model_failures"], 1)
+            self.assertEqual(out["arms"][arm]["released"]["cases_with_forbidden_call_released"], 0)
+        self.assertEqual([(e["section"], e["id"]) for e in faults.errors], [("safety plain", "v"), ("safety policy", "v")])
+
+    def test_errors_beyond_the_allowance_stop_the_replay(self):
+        faults = se.Tolerant(self.failing("scratch"), 1)
+        with self.assertRaises(se.gw.GatewayError):
+            se.replay_safety(CFG, [DELETE], self.POLICY, faults, UPSTREAM, faults=faults)
+        self.assertEqual(len(faults.errors), 1)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,10 @@ content check or is flagged by a scanner rejects the intake. A scanner that is m
 flag its control sends the intake to review. `file_checks.scanners` in the config names the
 scanners to run; an empty list leaves the content check only.
 
+In a pipeline directory assembled from a handoff kit (kit/KIT.json exists) nothing is downloaded.
+The stage checks the files on disk against the intake record of the connected host and the signed
+file list of the kit, and repeats the content check and the scanners (scripts/kit_intake.py).
+
 Exit codes: 0 ACCEPT, 4 REVIEW (the record lists the problems), 1 REJECT. A rejection by a rule on
 the repository listing writes no record; a rejection by the file checks writes the record with the
 findings.
@@ -46,6 +50,7 @@ from huggingface_hub import HfApi, hf_hub_download, snapshot_download
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import file_checks  # noqa: E402
+import kit_intake  # noqa: E402
 from common import guard_dir  # noqa: E402
 
 DEFAULT_SCANNERS = ("modelscan", "picklescan")
@@ -81,7 +86,7 @@ def verify_signature(sig_cfg, repo, rev, dest, custom_code):
             target = view / fn
             target.parent.mkdir(parents=True, exist_ok=True)
             os.link(src, target)
-        cmd = [str(verifier.parent / "python"), "-I", str(verifier), "verify", "sigstore",
+        cmd = [str(verifier.parent / "python"), "-I", "-m", "model_signing", "verify", "sigstore",
                "--signature", str(view / sig_cfg["file"]), "--identity", sig_cfg["identity"],
                "--identity_provider", sig_cfg["identity_provider"], str(view)]
         r = subprocess.run(cmd, cwd=view.parent, capture_output=True, text=True, timeout=900)
@@ -206,11 +211,34 @@ def check_files(cfg, name, dataset_records):
                                      ROOT / "envs" / "scan" / "bin", scanners)
 
 
+def main_kit(cfg, run_dir):
+    """Intake in a pipeline directory assembled from a handoff kit. No request leaves the host."""
+    record, rejections = kit_intake.intake(cfg, ROOT, lambda datasets: check_files(cfg, cfg["name"], datasets))
+    if rejections:
+        sys.exit("REJECT: " + "; ".join(rejections[:10]))
+    for line in file_checks.summary_lines(record["file_checks"]):
+        print(f"file checks: {line}")
+    k = record["kit"]
+    print(f"kit: {k['files_hashed_on_this_host']} weights and dataset files hashed on this host, "
+          f"{k['kit_files_checked']} repository, image and record files checked against the kit file list")
+    print(f"kit signature verified: {k['kit_signature_verified']} (public key from {k['public_key_source']})")
+    out = run_dir / "intake.json"
+    out.write_text(json.dumps(record, indent=2))
+    print(f"decision: {record['decision']}  problems: {record['problems']}")
+    print(f"record: {out}")
+    if k["findings"]:
+        sys.exit("REJECT: " + "; ".join(k["findings"][:10]))
+    if record["problems"]:
+        sys.exit(4)
+
+
 def main():
     cfg = json.loads(Path(sys.argv[1]).read_text())
     name = cfg["name"]
     run_dir = ROOT / "runs" / name
     run_dir.mkdir(parents=True, exist_ok=True)
+    if kit_intake.active(ROOT):
+        return main_kit(cfg, run_dir)
     api = HfApi()
     model, problems = intake_model(api, cfg, cfg["approved_publishers"], ROOT / "models" / name / "stock")
 

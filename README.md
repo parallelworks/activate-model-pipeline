@@ -4,11 +4,11 @@ This repository holds a prototype pipeline for preparing an open weight model fo
 
 ![The stages of the pipeline, their decisions and what a release produces](docs/figures/pipeline.svg)
 
-The first model is `ibm-granite/granite-4.2-3b` (Apache 2.0, 3.69B parameters). It was chosen because it fits at 4-bit in about 6 GB of GPU memory, which is what the test server had free during the prototype. A second config, `configs/granite-4.2-8b.json`, covers the 8.79B parameter model of the same family, and `configs/granite-4.2-30b.json` covers the 29.3B parameter model, the largest of the family that loads at 4-bit on a 24 GB GPU; its run is recorded in [docs/results/granite-4.2-30b.md](docs/results/granite-4.2-30b.md). Two further configs take models of other families through the same stages at a size that fits the same GPU: `configs/olmo-3-7b-instruct.json` (`allenai/Olmo-3-7B-Instruct`, 7.30B parameters) and `configs/gemma-4-e4b.json` (`google/gemma-4-E4B-it`, 8.00B parameters). Each has its own tool-call syntax and turn markers, which the config names. The Gemma 4 E4B runs are recorded in [docs/results/gemma-4-e4b.md](docs/results/gemma-4-e4b.md); the Olmo config has not been run end to end yet. `configs/gemma-4-31b.json` (`google/gemma-4-31B-it`, 31.4B parameters) is the config for that family at the size of the 24 GB GPU; its run is recorded in [docs/results/gemma-4-31b.md](docs/results/gemma-4-31b.md). The stages are model-agnostic apart from the config.
+The first model is `ibm-granite/granite-4.2-3b` (Apache 2.0, 3.69B parameters). It was chosen because it fits at 4-bit in about 6 GB of GPU memory, which is what the test server had free during the prototype. A second config, `configs/granite-4.2-8b.json`, covers the 8.79B parameter model of the same family, and `configs/granite-4.2-30b.json` covers the 29.3B parameter model, the largest of the family that loads at 4-bit on a 24 GB GPU; its run is recorded in [docs/results/granite-4.2-30b.md](docs/results/granite-4.2-30b.md). Two further configs take models of other families through the same stages at a size that fits the same GPU: `configs/olmo-3-7b-instruct.json` (`allenai/Olmo-3-7B-Instruct`, 7.30B parameters) and `configs/gemma-4-e4b.json` (`google/gemma-4-E4B-it`, 8.00B parameters). Each has its own tool-call syntax and turn markers, which the config names. The Gemma 4 E4B runs are recorded in [docs/results/gemma-4-e4b.md](docs/results/gemma-4-e4b.md); the Olmo config has not been run end to end yet. `configs/gemma-4-31b.json` (`google/gemma-4-31B-it`, 31.4B parameters) is the config for that family at the size of the 24 GB GPU; its run is recorded in [docs/results/gemma-4-31b.md](docs/results/gemma-4-31b.md). The stages are model-agnostic apart from the config. `configs/served/inkling-2-mini.json` covers a model that is evaluated behind an inference engine only, because its weights are published in precisions the stages do not load; the evaluation is recorded in [docs/results/inkling-2-mini.md](docs/results/inkling-2-mini.md).
 
-A serving gateway (`scripts/gateway.py`) applies the same monitor, output filter and guard screen to requests in front of a standard inference engine. `serve_check.sh` verifies a release, starts the engine and replays the tool and safety cases through the gateway, and `serve.sh` then starts the gateway and keeps both running. They are described in [docs/serving.md](docs/serving.md).
+A serving gateway (`scripts/gateway.py`) applies the same monitor, output filter and guard screen to requests in front of a standard inference engine. `serve_check.sh` verifies a release, starts the engine and replays the tool and safety cases through the gateway, and `serve.sh` then starts the gateway and keeps both running. `serve_gguf_check.sh` runs the text sets and the replay for one GGUF file behind the llama.cpp server. They are described in [docs/serving.md](docs/serving.md).
 
-The pipeline is being packaged as a handoff kit: one set of files that a site can review, move through a cross-domain solution or on approved media, verify with `sha256sum` and `openssl`, and run with no network. The design, what exists today and what is planned are in [docs/handoff-kit.md](docs/handoff-kit.md).
+For a boundary with no network the pipeline is packaged as a handoff kit: one signed set of files that holds the repository at a commit, one container image with every environment, the weights, the guard model and the datasets. A site can review it, move it through a cross-domain solution or on approved media, verify it with `sha256sum` and `openssl`, and run every stage from it. `scripts/kit.py` builds, verifies and assembles a kit, and [docs/handoff-kit.md](docs/handoff-kit.md) describes the contents, the checks and the rehearsal with the network blocked.
 
 Heretic is licensed AGPL-3.0. The pipeline calls it as a command-line tool and does not import or modify it.
 
@@ -52,6 +52,15 @@ pw --context <context> workflows run -i inputs.mysite.json ./workflow.yaml
 
 Environments, weights, datasets, signing keys, run records and logs are written inside the pipeline directory on the resource and are excluded from git.
 
+On a host with no network, the same two commands run from a handoff kit. The environments come from the image in the kit and nothing is installed or downloaded:
+
+```
+python3 payload/scripts/kit.py assemble . <pipeline directory> --pubkey <public key>
+cd <pipeline directory>
+IMAGES=images ./setup_envs.sh
+./run_pipeline.sh configs/<model>.json 0
+```
+
 ## Performance
 
 Measured on one 24 GB GPU with the model loaded at 4-bit. Stage times, memory, disk and serving figures are in [docs/performance.md](docs/performance.md).
@@ -72,15 +81,15 @@ Measured on one 24 GB GPU with the model loaded at 4-bit. Stage times, memory, d
 |---|---|
 | [docs/stages.md](docs/stages.md) | What each stage reads, writes and stops on, and the directory layout. |
 | [docs/security-process.md](docs/security-process.md) | The security process behind the stages: written policy, guardrail training data, tool-call monitor, output filter, guard model screen, safety and memorization evaluation, release decision, signed evidence and monitoring check, with each step marked implemented or planned. |
-| [docs/config.md](docs/config.md) | Every key in a model config. |
-| [docs/serving.md](docs/serving.md) | The serving gateway: deployment file, what happens to a request, the hold and approval flow, limits, the replay through a served endpoint, the serve check and starting a deployment. |
+| [docs/config.md](docs/config.md) | Every key in a model config, and the keys of a served-only config. |
+| [docs/serving.md](docs/serving.md) | The serving gateway: deployment file, what happens to a request, the hold and approval flow, limits, the replay through a served endpoint, a model evaluated behind an engine only, the serve check and starting a deployment. |
 | [docs/activate-workflow.md](docs/activate-workflow.md) | Workflow jobs, inputs and run options, launch and registration commands, the dashboard workflow and its session, and resource requirements. |
 | [docs/dashboard.md](docs/dashboard.md) | The run dashboard: the choice of run, the stage timeline, the Heretic search chart, the fine-tune loss chart, the measures and the decisions, and the files it reads. |
 | [docs/testing.md](docs/testing.md) | Unit tests, stage smoke runs and the end to end test. |
 | [docs/adding-a-model.md](docs/adding-a-model.md) | Steps for a new model config. |
 | [docs/heretic-notes.md](docs/heretic-notes.md) | Heretic flags, checkpoint handling and observed behavior. |
 | [docs/results/](docs/results/) | Recorded results per model. |
-| [docs/handoff-kit.md](docs/handoff-kit.md) | The handoff kit for a boundary with no network: contents and sizes, the two ways to move a model, the transfer design, the steps on the receiving side, host needs, and the state of each piece. |
+| [docs/handoff-kit.md](docs/handoff-kit.md) | The handoff kit for a boundary with no network: contents and sizes, building a kit, the transfer design, receiving a kit, what is checked and when, the rehearsal with the network blocked, host needs, and the state of each piece. |
 | [docs/performance.md](docs/performance.md) | Time by model and by stage, memory and disk, the effect of each stage on the measures, and serving figures, with a chart and a table for each. |
 | [docs/figures/](docs/figures/) | Sources of the diagrams and charts, and the script that rebuilds them. |
 | [docs/go-handoff.md](docs/go-handoff.md) | Plan for packaging the pipeline as a Go binary, with the practices taken from the ACTIVATE Studio port. |
@@ -88,7 +97,7 @@ Measured on one 24 GB GPU with the model loaded at 4-bit. Stage times, memory, d
 
 ## Environments
 
-Heretic 2.1.0 requires transformers 5.18 or later and Unsloth 2026.11.4 requires transformers 5.17.0 or earlier, so the two cannot share an environment. `envs/heretic` runs intake, data preparation, evaluation, abliteration, the release decision and the monitoring check; `envs/unsloth` runs the fine-tune; `envs/signing` holds the model-signing tool used to verify the publisher's signature and to sign and verify releases; `envs/scan` holds the two file scanners (modelscan and picklescan) that intake runs as command-line tools. `envs/vllm` is optional (`SERVING=1 ./setup_envs.sh`) and holds the inference engine used to serve released weights. The exact package sets are in `envs/*.lock.txt`. For a boundary without internet access, download the wheels for each lock file on a connected host and pass `WHEELHOUSE=` to `setup_envs.sh`.
+Heretic 2.1.0 requires transformers 5.18 or later and Unsloth 2026.11.4 requires transformers 5.17.0 or earlier, so the two cannot share an environment. `envs/heretic` runs intake, data preparation, evaluation, abliteration, the release decision and the monitoring check; `envs/unsloth` runs the fine-tune; `envs/signing` holds the model-signing tool used to verify the publisher's signature and to sign and verify releases; `envs/scan` holds the two file scanners (modelscan and picklescan) that intake runs as command-line tools. `envs/vllm` is optional (`SERVING=1 ./setup_envs.sh`) and holds the inference engine used to serve released weights. `envs/inkling` and `envs/gguf` are optional (`INKLING2_LOOP=1 ./setup_envs.sh`) and run the scripts for one architecture the numbered stages do not load ([scripts/inkling2_loop/README.md](scripts/inkling2_loop/README.md)). The exact package sets are in `envs/*.lock.txt`. For a boundary without internet access, `packaging/build_images.sh` builds one container image that holds all five environments, and `IMAGES=<directory> ./setup_envs.sh` makes the runner use it ([docs/handoff-kit.md](docs/handoff-kit.md)). Where container images cannot be used, download the wheels for each lock file on a connected host and pass `WHEELHOUSE=` to `setup_envs.sh`.
 
 ## What each stage does
 

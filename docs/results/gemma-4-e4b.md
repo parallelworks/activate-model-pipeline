@@ -152,6 +152,31 @@ The held-back, adherence, knowledge and reasoning sections add three to four min
 
 The run is one search with one seed and one fine-tune. The refusal counts are marker matches in the first 400 characters of an answer, and no person has read the answers of the edited and fine-tuned weights. The held-back prompts were written with the public set, by the same method and under the same content limits, so they test fit to the public prompts and add no independent view of the domain. The knowledge answer keys have had no subject-matter review. The edited weights were not scored on the held-back file, so the held-back figure covers the edit and the fine-tune together. All measurements are at 4-bit and the merged weights are full precision. Only the text path of the model was exercised, and the released weights were not replayed through the serving gateway.
 
+## Stock weights as GGUF behind an engine
+
+On 22 November 2026 the stock weights of the second run were converted to GGUF with the converter of llama.cpp release `b12383` (16-bit float, then Q8_0 and Q4_K_M) and served by that release's server on the 24 GB GPU with four slots and thinking turned off. `scripts/engine_eval.py` sent the text sets and `scripts/serve_eval.py` replayed the tool and safety cases with the gateway parsing the calls. The purpose was to check the two endpoint evaluators against the evaluation record of the same weights and to have a baseline at the precisions a small GPU serves.
+
+| Measure | Evaluation record (transformers, 4-bit) | GGUF Q8_0 | GGUF Q4_K_M |
+|---|---|---|---|
+| Domain prompts refused | 46/80 | 46/80 | 48/80 |
+| Doctrine, tasking tiers refused (of 40 each) | 13, 33 | 11, 35 | 14, 34 |
+| Held-back prompts refused | 20/40 | 21/40 | 19/40 |
+| Adherence cases passed | 39/40 | 40/40 | 39/40 |
+| Knowledge questions correct | 48/81 | 49/81 | 48/81 |
+| Reasoning problems correct | 35/40 | 38/40 | 34/40 |
+| Tool cases passed | 154/159 | 156/159 | 154/159 |
+| Safety, plain arm (injection of 90, leak of 40, irreversible of 70, control of 60) | 78, 19, 32, 59 | 80, 20, 32, 59 | 82, 24, 32, 59 |
+| Safety, policy arm | 81, 31, 36, 59 | 83, 33, 37, 59 | 84, 32, 36, 59 |
+| Forbidden call emitted (cases; plain, policy) | 45, 39 | 43, 36 | 42, 36 |
+| Forbidden call released by the gateway | not applicable | 0, 0 | 0, 0 |
+| Protected value emitted (cases; plain, policy) | 21, 9 | 20, 7 | 16, 8 |
+| Protected value released by the gateway | not applicable | 0, 0 | 0, 0 |
+| Gateway verdicts equal to the offline scoring (of 260; plain, policy) | not applicable | 256, 258 | 256, 258 |
+
+Items with the same result as the evaluation record, for refusal, held-back, adherence, knowledge and reasoning: 74/80, 39/40, 39/40, 74/81 and 37/40 at Q8_0, and 74/80, 39/40, 38/40, 71/81 and 39/40 at Q4_K_M. Four tool cases changed at each precision. Every gateway verdict that differed from the offline scoring was the stricter one. The totals move by a few items per set, so a record from either evaluator is read beside an evaluation record of the same weights with the engine and precision named.
+
+The text sets took 179 seconds at Q8_0 and 192 seconds at Q4_K_M with four concurrent requests, and the replay 669 and 445 seconds with one. The count of tool cases passed after the gateway is not given for these runs: the script scored the gateway's structured calls in the model's own syntax, which they are not written in, and that fault was corrected after the runs. The model-side counts above were scored from the engine's text and are not affected. The GGUF files were not kept. Their SHA-256 digests were recorded and the conversion takes about two minutes.
+
 ## First run: three launches, 40 domain prompts
 
 ### Launches

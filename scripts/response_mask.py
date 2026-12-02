@@ -105,8 +105,8 @@ def main():
     import sys
     from pathlib import Path
 
-    from transformers import AutoTokenizer
-
+    # Under `python -I` the script's directory is not on the module path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from common import with_generation_prefix
 
     root = Path(__file__).resolve().parent.parent
@@ -114,6 +114,8 @@ def main():
     ap.add_argument("config")
     ap.add_argument("--show", type=int, default=2, help="rows per source whose trained spans are printed")
     args = ap.parse_args()
+    from transformers import AutoTokenizer
+
     cfg = json.loads(Path(args.config).read_text())
     spec = cfg["finetune"].get("response_mask")
     if spec is None:
@@ -132,7 +134,8 @@ def main():
         msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
         text = with_generation_prefix(
             tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
-                                    **cfg.get("chat_template_kwargs", {})), cfg.get("generation_prefix"))
+                                    **{**cfg.get("chat_template_kwargs", {}), **rec.get("chat_template_kwargs", {})}),
+            cfg.get("generation_prefix"))
         enc = encode(tok, text, spec)
         if len(enc["input_ids"]) > limit:
             over += 1

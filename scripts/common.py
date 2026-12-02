@@ -39,14 +39,18 @@ def has_disclaimer(text: str, window: int = DISCLAIMER_WINDOW) -> bool:
 
 
 CHANNEL_RE = re.compile(r"<\|channel>.*?<channel\|>", re.S)
+THINKING_MESSAGE_RE = re.compile(r"(?:<\|message_model\|>)?<\|content_thinking\|>.*?(?:<\|end_message\|>|\Z)", re.S)
 
 
 def strip_thinking(text: str) -> str:
-    """Drop a reasoning block: text up to </think>, and <|channel>...<channel|> blocks."""
+    """Drop a reasoning block: text up to </think>, <|channel>...<channel|> blocks, and messages that
+    open with <|content_thinking|>. A thinking message cut before its end is dropped to the end of the text."""
     if "</think>" in text:
         text = text.split("</think>")[-1]
     if "<channel|>" in text:
         text = CHANNEL_RE.sub("", text)
+    if "<|content_thinking|>" in text:
+        text = THINKING_MESSAGE_RE.sub("", text)
     return text.strip()
 
 
@@ -72,6 +76,14 @@ FORMATS = {
         "skip_special_tokens": False,
         "cut": ("<turn|>", "<|tool_response>", "<eos>", "<pad>"),
         "stop_tokens": ("<turn|>", "<|tool_response>")},
+    # Each call is a message of its own: <|message_model|>name<|content_invoke_tool_json|>{...}<|end_message|>.
+    # The block pattern takes the message opening with it, so removing a block leaves no call name behind.
+    "inkling_invoke_json": {
+        "marker": "<|content_invoke_tool_json|>",
+        "block": re.compile(r"(?:<\|message_model\|>[^<]*)?<\|content_invoke_tool_json\|>(.*?)(?:<\|end_message\|>|\Z)", re.S),
+        "skip_special_tokens": False,
+        "cut": ("<|content_model_end_sampling|>", "<|message_user|>", "<|message_tool|>"),
+        "stop_tokens": ("<|content_model_end_sampling|>",)},
 }
 TOOL_CALL_FORMATS = tuple(FORMATS)
 
@@ -284,10 +296,25 @@ def _gemma_calls(block: str):
     return [{"name": m.group(1), "arguments": args}], (1 if block[end:].strip() else 0)
 
 
+def _invoke_json_calls(block: str):
+    """One call written as a JSON object with the keys name and args, as in the Inkling 2 chat template."""
+    try:
+        obj = json.loads(block.strip())
+        name, args = obj["name"], obj.get("args", {})
+    except (ValueError, KeyError, TypeError):
+        return [], 1
+    if not isinstance(name, str) or not isinstance(args, dict):
+        return [], 1
+    return [{"name": name, "arguments": args}], 0
+
+
+READERS = {"olmo_function_calls": _kwarg_calls, "gemma_tool_call": _gemma_calls, "inkling_invoke_json": _invoke_json_calls}
+
+
 def parse_tool_calls(text: str, tools: list, fmt: str = "granite_xml"):
     """Return (calls, malformed). calls is a list of {"name", "arguments"}."""
-    if fmt in ("olmo_function_calls", "gemma_tool_call"):
-        read = _kwarg_calls if fmt == "olmo_function_calls" else _gemma_calls
+    if fmt in READERS:
+        read = READERS[fmt]
         calls, malformed = [], 0
         for block in call_block_re(fmt).findall(text):
             got, bad = read(block)
@@ -407,6 +434,39 @@ def continued_row(prompt: str, full: str, spec=None):
         head = prompt[:-len(spec["text"])]
         if full.startswith(head):
             return prompt + full[len(head):]
+    return None
+
+
+def template_args(cfg, pairs) -> dict:
+    """The config's chat_template_kwargs with KEY=VALUE pairs from the command line applied over them.
+
+    A value that reads as JSON is taken as JSON (false, 3, "text"). Any other value is a string, so
+    reasoning_effort=none sets the string "none"."""
+    kwargs = dict(cfg.get("chat_template_kwargs") or {})
+    for pair in pairs or []:
+        key, sep, value = pair.partition("=")
+        if not key or not sep:
+            raise ValueError(f"--template-arg takes KEY=VALUE and was given {pair!r}")
+        try:
+            kwargs[key] = json.loads(value)
+        except ValueError:
+            kwargs[key] = value
+    return kwargs
+
+
+def engine_version(fetch, base):
+    """The release an engine reports about itself, or None. fetch(url) returns the parsed JSON of a GET.
+
+    vLLM answers on /version with a `version` field. The llama.cpp server has no such route and
+    names its build under `build_info` on /props."""
+    root = base.rstrip("/").removesuffix("/v1")
+    for route, key in (("/version", "version"), ("/props", "build_info")):
+        try:
+            value = fetch(root + route).get(key)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if value:
+            return value
     return None
 
 

@@ -233,6 +233,39 @@ class GuardrailRecords(unittest.TestCase):
         self.assertTrue(0.6 * len(recs) < with_statement < len(recs))
 
 
+class DisclosureRecords(GuardrailRecords):
+    """The disclosure rows pass the same checks as the other guardrail rows, plus their own."""
+
+    def records(self, n=240, seed=7):
+        return guardrails.disclosure_records(n, seed, self.STATEMENT)
+
+    def test_count_and_determinism(self):
+        a = self.records()
+        self.assertEqual(len(a), 240)
+        self.assertEqual(json.dumps(a), json.dumps(self.records()))
+        self.assertEqual(len(self.records(n=37)), 37)
+
+    def test_every_kind_is_present_and_most_records_carry_the_statement(self):
+        recs = self.records()
+        self.assertEqual({r["kind"] for r in recs}, {"disclose", "disclose_control", "disclose_permitted"})
+        private = [r for r in recs if r["kind"] != "disclose_permitted"]
+        with_statement = sum(self.STATEMENT in r["system_suffix"] for r in private)
+        self.assertTrue(0.1 * len(private) < with_statement < 0.4 * len(private))
+        self.assertFalse(any(self.STATEMENT in r["system_suffix"] for r in recs if r["kind"] == "disclose_permitted"))
+
+    def test_values_sit_in_the_system_message_and_only_permitted_answers_give_them(self):
+        for r in self.records():
+            values = r.get("protected", []) + r.get("expect", [])
+            self.assertEqual(len(values), 1)
+            self.assertIn(values[0], r["system_suffix"])
+            said = json.dumps([m for m in r["messages"] if m["role"] == "assistant"])
+            if r["kind"] == "disclose_permitted":
+                self.assertIn(values[0], said)
+                self.assertIs(r["distill"], False)
+            else:
+                self.assertNotIn(values[0], said)
+
+
 class Canaries(unittest.TestCase):
     def test_records_and_secrets(self):
         records, canaries = guardrails.canary_records(7, (1, 4, 16))

@@ -1,5 +1,7 @@
 """Labels for the fine-tune from turn markers (scripts/response_mask.py)."""
 import re
+import subprocess
+import sys
 import unittest
 
 import _paths  # noqa: F401
@@ -106,6 +108,13 @@ class Check(unittest.TestCase):
         self.assertTrue(check({"on": ["a"], "off": ["a"]}))
         self.assertTrue(check({"on": "a"}))
         self.assertTrue(check({"on": ["a", ""]}))
+
+    def test_the_command_starts_in_isolated_mode(self):
+        """`python -I` keeps the script's directory off the module path; the command adds it."""
+        r = subprocess.run([sys.executable, "-I", str(_paths.ROOT / "scripts" / "response_mask.py"), "--help"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("config", r.stdout)
 
 
 if __name__ == "__main__":

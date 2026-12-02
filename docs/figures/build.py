@@ -83,15 +83,18 @@ def groups(spec):
         body.append(f'<rect x="{x}" y="60" width="10" height="10" rx="2" fill="{SERIES[i]}"/>')
         body.append(text(x + 16, 69, name, 12, INK2))
         x += 16 + 7 * len(name) + 22
-    body += axis(spec["ticks"], top - 6, bottom - pad + 6, scale, "%")
+    body += axis(spec["ticks"], top - 6, bottom - pad + 6, scale, spec.get("suffix", "%"))
     for g, group in enumerate(spec["groups"]):
         y0 = top + g * (block + pad)
         body.append(text(LEFT - 10, y0 + 13, group["label"], 12, INK, "end"))
-        body.append(text(LEFT - 10, y0 + 28, group["note"], 10, MUTED, "end"))
-        for i, count in enumerate(group["counts"]):
+        if group.get("note"):
+            body.append(text(LEFT - 10, y0 + 28, group["note"], 10, MUTED, "end"))
+        # A group gives counts out of a total, drawn as shares, or values on the axis with a label each.
+        shares = "counts" in group
+        for i, value in enumerate(group["counts"] if shares else group["values"]):
             y = y0 + i * (h + gap)
-            w = 100.0 * count / group["of"] * scale
-            label = f'{count}/{group["of"]}'
+            w = (100.0 * value / group["of"] if shares else value) * scale
+            label = f'{value}/{group["of"]}' if shares else group["tips"][i]
             if w >= 1:
                 body.append(bar(LEFT, y, w, h, SERIES[i], f'{group["label"]}, {names[i]}: {label}'))
             body.append(text(LEFT + max(w, 0) + 8, y + h - 1, label, 10, INK2))

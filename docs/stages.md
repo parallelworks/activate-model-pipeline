@@ -18,6 +18,8 @@ Every stage is a script that takes the model config as its first argument, reads
 | monitor | released weights, `release/`, public key | `eval_regress.json`, a line in `monitoring.jsonl` | a check fails (exit 6) |
 | report | all records | `summary.md`, `summary.json` | it does not stop the run |
 
+A checkpoint of the `inkling2_loop` type is not loaded by these stages. Its refusal edit and fine-tune are separate scripts in `scripts/inkling2_loop`, run by hand as described in [the README there](../scripts/inkling2_loop/README.md).
+
 ## Directory layout
 
 ```
@@ -57,6 +59,8 @@ When the config has a `signature` block, the stage verifies the publisher's Sigs
 When the config has a `guard` block, the guard model goes through the same rules: approved publisher, full commit hash, safetensors only, file hashes and publisher signature. Its weights go to `models/guards/<repository>-<revision>/stock` and its record is stored under the `guard` key of `intake.json`, together with the hash of the pinned file of clean tool outputs the guard stage tests it on. That file is test data for the guard and is recorded apart from the training datasets. A problem with the guard model is listed in the record's problems with the prefix `guard model:`.
 
 The pinned dataset files are downloaded and hashed in the same stage, and each dataset's license is recorded. The prompt datasets named in `heretic.prompt_datasets` are handled the same way and recorded under `heretic_prompt_datasets`, apart from the training datasets. The record's `decision` is `ACCEPT` when the problem list is empty and `REVIEW` otherwise. `REVIEW` ends the stage with exit code 4. After a person has read the record and accepted the problems, the run can be continued from the data stage.
+
+In a pipeline directory assembled from a handoff kit (`kit/KIT.json` exists) the stage contacts no host. It requires the model, the guard model and every dataset file of the config to be the ones the connected host's intake record accepted, hashes every file again and compares it with that record and with the signed file list of the kit, and reruns the content check and the scanners. A file that differs, is missing or was added gives `REJECT` with exit code 1. The Hub comparison and the publisher signature result are carried from the connected record and marked as carried. The record gains a `kit` block with the manifest hash, the public key fingerprint and the findings. Without a public key the decision is `REVIEW`. The checks are listed in [handoff-kit.md](handoff-kit.md).
 
 ### File checks
 
