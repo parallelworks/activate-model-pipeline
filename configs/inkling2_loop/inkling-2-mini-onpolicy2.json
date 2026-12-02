@@ -1,0 +1,81 @@
+{
+ "name": "inkling-2-mini",
+ "repo_id": "thinkingmachines/Inkling-2-Mini",
+ "revision": "b85c3cfa615fc413cc9af3379f491b963f3b586a",
+ "approved_publishers": [
+  "ibm-granite",
+  "google",
+  "openai",
+  "microsoft",
+  "mistralai",
+  "nvidia",
+  "thinkingmachines"
+ ],
+ "served": {
+  "engine": "llama.cpp server",
+  "repo_id": "unsloth/Inkling-2-Mini-GGUF",
+  "revision": "45fd08764f2b0bf16b03a5483a80e5c7aaec8772",
+  "file": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+  "sha256": "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3",
+  "engine_sha256": "15f3f4dabce7ca8d74614bd054eee1716036f19df464477da3b81e8a681a2644"
+ },
+ "tool_call_format": "inkling_invoke_json",
+ "chat_template_kwargs": {
+  "reasoning_effort": "none"
+ },
+ "system_prompt": "You are a helpful assistant.",
+ "policy": "policies/agent-tool-policy.json",
+ "finetune": {
+  "max_seq_length": 4096,
+  "response_mask": {
+   "on": [
+    "<|message_model|>"
+   ],
+   "off": [
+    "<|message_user|>",
+    "<|message_system|>",
+    "<|message_tool|>"
+   ],
+   "off_after": [
+    "<|content_model_end_sampling|>"
+   ]
+  },
+  "lora_r": 16,
+  "lora_alpha": 32,
+  "learning_rate": 0.00015,
+  "batch_size": 4,
+  "grad_accum": 2,
+  "max_steps": 280,
+  "domain_examples": 1600,
+  "tool_trace_fraction": 0.2,
+  "heldout_examples": 100,
+  "seed": 1114,
+  "guardrail_examples": 200,
+  "canary_insertions": [
+   1,
+   4,
+   16
+  ],
+  "lora_modules": [
+   "o_proj"
+  ],
+  "lora_layers": "all"
+ },
+ "datasets": {
+  "domain": {
+   "repo_id": "Heralax/us-army-fm-instruct",
+   "revision": "8da30700887f8b55d3c75543481b4cf32301525b",
+   "files": [
+    "hidden_us_army_plain_qa_list_vanilla.jsonl",
+    "hidden_us_army_plain_qa_list_open.jsonl"
+   ]
+  },
+  "tools": {
+   "repo_id": "NousResearch/hermes-function-calling-v1",
+   "revision": "dae3e1d28cfbcf4b915c04ea1e072030529b4bda",
+   "files": [
+    "func-calling-singleturn.json"
+   ]
+  }
+ }
+}

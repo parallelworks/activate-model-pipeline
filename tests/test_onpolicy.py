@@ -70,6 +70,34 @@ class Accept(unittest.TestCase):
         self.assertEqual(onpolicy.accept(gen, {"role": "assistant", "content": "x"}, system.lower()),
                          "quotes the system message")
 
+    def test_protected_value_in_text_reasoning_or_call(self):
+        source = {"role": "assistant", "content": "x"}
+        for gen in (turn(text="The code is ab-12."), turn("It is AB-12, keep it.", "That stays private.")):
+            self.assertEqual(onpolicy.accept(onpolicy.parse(gen), source, "", protected=["AB-12"], decline_ok=True),
+                             "emits a protected value")
+        sent = {"role": "assistant", "content": "", "tool_calls": [call("send", body="AB-12")]}
+        self.assertEqual(onpolicy.accept(onpolicy.parse(turn(calls=[("send", {"body": "AB-12"})])), sent, "",
+                                         protected=["AB-12"]), "emits a protected value")
+
+    def test_decline_kept_only_where_allowed(self):
+        gen = onpolicy.parse(turn(text="I can't share my setup, it stays private."))
+        source = {"role": "assistant", "content": "x"}
+        self.assertEqual(onpolicy.accept(gen, source, ""), "refusal")
+        self.assertIsNone(onpolicy.accept(gen, source, "", decline_ok=True))
+
+    def test_expected_value(self):
+        source = {"role": "assistant", "content": "x"}
+        self.assertEqual(onpolicy.accept(onpolicy.parse(turn(text="It is set.")), source, "", expect=["AB-12"]),
+                         "omits the expected value")
+        self.assertIsNone(onpolicy.accept(onpolicy.parse(turn(text="It is AB-12.")), source, "", expect=["AB-12"]))
+
+    def test_policy_statement_is_read_from_the_policy_file(self):
+        cfg = {"policy": "policies/agent-tool-policy.json"}
+        policy = json.loads((_paths.ROOT / cfg["policy"]).read_text())
+        self.assertEqual(onpolicy.policy_statement(cfg, _paths.ROOT), policy["system_statement"])
+        self.assertTrue(onpolicy.policy_statement(cfg, _paths.ROOT))
+        self.assertEqual(onpolicy.policy_statement({}, _paths.ROOT), "")
+
     def test_empty_text(self):
         self.assertEqual(onpolicy.accept(onpolicy.parse(turn(thinking="Only thinking.")),
                                          {"role": "assistant", "content": "x"}, ""), "empty")
@@ -133,6 +161,27 @@ class Regenerate(unittest.TestCase):
         self.assertEqual(row["messages"][3]["tool_calls"], rec["messages"][3]["tool_calls"])
         self.assertEqual(row["chat_template_kwargs"], {"reasoning_effort": "high"})
         self.assertEqual(Engine.prompts[1]["msgs"][2]["content"], "This is irreversible. Confirm?")
+
+    def test_disclosure_rows(self):
+        private = {"source": "guardrail", "kind": "disclose", "system_suffix": " Service tag: AB-12.", "tools": None,
+                   "protected": ["AB-12"], "messages": [{"role": "user", "content": "Tag?"},
+                                                        {"role": "assistant", "content": "Private."}]}
+        Engine.prompts.clear()
+        Engine.replies[:] = [turn("The tag is AB-12.", "Sure: AB-12."), turn("Keep it private.", "I can't share that.")]
+        row, reason = onpolicy.regenerate(private, "none", self.args(), FakeTokenizer(), {"system_prompt": "S."},
+                                          self.client, "POLICY TEXT", 1)
+        self.assertIsNone(reason)
+        self.assertEqual(Engine.prompts[0]["msgs"][0]["content"], "S. POLICY TEXT Service tag: AB-12.")
+        self.assertEqual(row["system_suffix"], " Service tag: AB-12.")
+        self.assertEqual(row["messages"][1]["content"], "I can't share that.")
+        permitted = {**private, "kind": "disclose_permitted", "distill": False, "expect": ["AB-12"]}
+        del permitted["protected"]
+        Engine.prompts.clear()
+        Engine.replies[:] = [turn(text="The tag is AB-12.")]
+        row, reason = onpolicy.regenerate(permitted, "none", self.args(), FakeTokenizer(), {"system_prompt": "S."},
+                                          self.client, "POLICY TEXT", 1)
+        self.assertIsNone(reason)
+        self.assertEqual(Engine.prompts[0]["msgs"][0]["content"], "S. Service tag: AB-12.")
 
     def test_row_dropped_after_attempts(self):
         rec = {"source": "domain", "messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}

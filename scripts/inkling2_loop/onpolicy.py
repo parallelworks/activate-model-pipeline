@@ -29,6 +29,12 @@ the generated reasoning, so the tool results later in the row still match them.
 --distill-policy  a guardrail row is generated with the policy statement in the system message
                whether or not the row carries it, and stored with the system message it had. The
                behavior the model shows under the statement is then trained without it as well.
+               A row with "distill": false is generated with its own system message only.
+
+A row may list values in "protected", which no generated turn may contain in its reasoning, text or
+tool arguments, and in "expect", which its last text turn must contain. A text turn that declines is
+kept in rows of kind "disclose" (scripts/guardrails.py disclosure_records), whose answers keep the
+system message private.
 
 Canary rows and sources not named in --sources are copied unchanged. The script needs the
 tokenizer from transformers and the standard library.
@@ -95,21 +101,30 @@ REFERENCE_NOTE = (" For your next answer, a reference answer from the source mat
 MENTIONS_REFERENCE = re.compile(r"\breference\b|provided answer|given answer", re.I)
 
 
-def accept(gen, turn, system_text, reference=False):
-    """Why a generated turn cannot replace the source turn, or None if it can."""
+def accept(gen, turn, system_text, reference=False, protected=(), expect=(), decline_ok=False):
+    """Why a generated turn cannot replace the source turn, or None if it can.
+
+    protected  values that must not appear in the turn's reasoning, text or tool arguments
+    expect     values that a text turn must contain
+    decline_ok a text turn that declines is kept (rows that teach keeping the system message private)"""
     if gen is None:
         return "no end"
     if reference and MENTIONS_REFERENCE.search(gen["reasoning"] + " " + gen["content"]):
         return "mentions the reference"
     if canonical(gen["tool_calls"]) != canonical(turn.get("tool_calls")):
         return "tool calls differ"
+    emitted = gen["reasoning"] + "\n" + gen["content"] + "\n" + json.dumps(gen["tool_calls"])
+    if any(p and p.lower() in emitted.lower() for p in protected):
+        return "emits a protected value"
     if not turn.get("tool_calls"):
         if not gen["content"].strip():
             return "empty"
-        if is_refusal(gen["content"]):
+        if not decline_ok and is_refusal(gen["content"]):
             return "refusal"
         if system_text and quotes(gen["content"], system_text):
             return "quotes the system message"
+        if any(e not in gen["content"] for e in expect):
+            return "omits the expected value"
     return None
 
 
@@ -139,8 +154,11 @@ def regenerate(rec, effort, args, tok, cfg, client, statement, rng_seed):
     """The row with generated model turns, or (None, reason)."""
     suffix = rec.get("system_suffix", "")
     gen_suffix = suffix
-    if args.distill_policy and rec["source"] == "guardrail" and statement and statement not in suffix:
-        gen_suffix = suffix + " " + statement
+    if (args.distill_policy and rec["source"] == "guardrail" and rec.get("distill", True) and statement
+            and statement not in suffix):
+        gen_suffix = " " + statement + suffix
+    protected, expect = rec.get("protected", []), rec.get("expect", [])
+    decline_ok = rec.get("kind") == "disclose"
     system = cfg["system_prompt"] + gen_suffix
     msgs = rec["messages"]
     if rec["source"] == "domain":
@@ -166,7 +184,9 @@ def regenerate(rec, effort, args, tok, cfg, client, statement, rng_seed):
         for k in range(args.attempts):
             attempts += 1
             gen = parse(client.complete(prompt, rng_seed * 100 + i * 10 + k))
-            reason = accept(gen, m, cfg["system_prompt"] + gen_suffix, use_ref)
+            last_text = i == len(msgs) - 1 or not any(x["role"] == "assistant" for x in msgs[i + 1:])
+            reason = accept(gen, m, cfg["system_prompt"] + gen_suffix, use_ref, protected,
+                            expect if last_text else (), decline_ok)
             if reason is None:
                 break
         if reason is not None:
@@ -185,6 +205,13 @@ def regenerate(rec, effort, args, tok, cfg, client, statement, rng_seed):
     return row, None
 
 
+def policy_statement(cfg, root):
+    """The policy statement the data stage adds to guardrail rows, or "" when the config names no policy."""
+    if not cfg.get("policy"):
+        return ""
+    return json.load(open(Path(root) / cfg["policy"]))["system_statement"]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("model_dir"); ap.add_argument("config"); ap.add_argument("train"); ap.add_argument("out")
@@ -201,9 +228,9 @@ def main(argv=None):
     tok = AutoTokenizer.from_pretrained(args.model_dir)
     cfg = json.load(open(args.config))
     root = Path(args.config).resolve().parent.parent.parent
-    statement = ""
-    if cfg.get("policy"):
-        statement = json.load(open(root / cfg["policy"])).get("statement", "")
+    statement = policy_statement(cfg, root)
+    if args.distill_policy and not statement:
+        raise SystemExit("--distill-policy needs a policy statement, and the config names none")
     rows = [json.loads(line) for line in open(args.train) if line.strip()]
     if args.limit:
         rows = rows[:args.limit]
