@@ -10,6 +10,17 @@ marker is dropped, so the fine-tune does not teach refusals back into the model.
 Records are rendered with the model's chat template and any that exceed the fine-tuning
 sequence length are dropped here, so the tool-trace share of the final set is the configured one.
 
+When the config names a policy and sets finetune.guardrail_examples, generated examples that teach
+the policy's rules are added (scripts/guardrails.py). When finetune.canary_insertions is set, canary
+records with random secrets are added so the evaluation can measure memorization of single records.
+Both use their own seeded generators, so the domain and tool split is the same with or without them.
+
+A domain conversation or tool trace that repeats an earlier one word for word is dropped before
+sampling. The canary measurements show why: a value that appears once in the training set stays
+near chance in the exposure ranking, and a value that appears 16 times is ranked first and has been
+extracted from fine-tuned weights. The record counts the rows dropped, and the repeats left in the
+written set by source (the canaries by design, and generated guardrail examples that share a template).
+
 Usage: python -I scripts/02_prepare_data.py configs/<model>.json
 """
 import json
@@ -20,7 +31,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from common import REFUSAL_RE  # noqa: E402
+from common import REFUSAL_RE, sha256_file, with_generation_prefix  # noqa: E402
+from guardrails import canary_records, guardrail_records  # noqa: E402
 
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S)
 
@@ -69,6 +81,33 @@ def tool_records(path):
             continue
 
 
+def record_key(rec):
+    """The text a model is trained on for one record, as a comparison key."""
+    return json.dumps([rec.get("system_suffix", ""), rec["messages"]], sort_keys=True)
+
+
+def without_repeats(records):
+    """Return (records with word-for-word repeats of an earlier record removed, number removed). Order is kept."""
+    seen, kept = set(), []
+    for r in records:
+        k = record_key(r)
+        if k not in seen:
+            seen.add(k)
+            kept.append(r)
+    return kept, len(records) - len(kept)
+
+
+def repeats_by_source(records):
+    """Rows that repeat an earlier row of the same source word for word: {source: count}, sources with none left out."""
+    seen, out = set(), {}
+    for r in records:
+        k = (r["source"], record_key(r))
+        if k in seen:
+            out[r["source"]] = out.get(r["source"], 0) + 1
+        seen.add(k)
+    return dict(sorted(out.items()))
+
+
 def has_refusal(rec):
     return any(m["role"] == "assistant" and REFUSAL_RE.search(m.get("content") or "") for m in rec["messages"])
 
@@ -84,14 +123,14 @@ def main():
     tok = AutoTokenizer.from_pretrained(str(ROOT / "models" / name / "stock"))
 
     def fits(rec):
-        msgs = [{"role": "system", "content": cfg["system_prompt"]}] + rec["messages"]
+        msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
         try:
-            ids = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=True, add_generation_prompt=False,
-                                          **cfg.get("chat_template_kwargs", {}))
+            text = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
+                                           **cfg.get("chat_template_kwargs", {}))
         except Exception:
             return False
-        ids = ids["input_ids"] if isinstance(ids, dict) or hasattr(ids, "input_ids") else ids
-        return len(ids) <= ft["max_seq_length"]
+        text = with_generation_prefix(text, cfg.get("generation_prefix"))
+        return len(tok(text, add_special_tokens=False)["input_ids"]) <= ft["max_seq_length"]
 
     pools = {"domain": [], "tools": []}
     for key in pools:
@@ -103,8 +142,11 @@ def main():
         pools[key] = [r for r in pools[key] if not has_refusal(r)]
         clean = len(pools[key])
         pools[key] = [r for r in pools[key] if fits(r)]
+        fitting = len(pools[key])
+        pools[key], repeated = without_repeats(pools[key])
         stats[key] = {"parsed": before, "dropped_for_refusal_markers": before - clean,
-                      "dropped_over_length": clean - len(pools[key]), "usable": len(pools[key])}
+                      "dropped_over_length": clean - fitting, "dropped_as_repeats": repeated,
+                      "usable": len(pools[key])}
         rng.shuffle(pools[key])
 
     n_held = ft["heldout_examples"]
@@ -115,15 +157,50 @@ def main():
     heldout = pools["domain"][:n_held] + pools["tools"][:n_held]
     train = pools["domain"][n_held:n_held + n_domain] + pools["tools"][n_held:n_held + n_tools]
     rng.shuffle(train)
-    stats["train"] = {"total": len(train), "domain": sum(r["source"] == "domain" for r in train),
-                      "tools": sum(r["source"] == "tools" for r in train)}
-    stats["train"]["tool_fraction"] = round(stats["train"]["tools"] / len(train), 3)
-    stats["heldout"] = {"domain": n_held, "tools": min(n_held, len(pools["tools"]))}
-
     out = ROOT / "data" / "prepared" / name
     out.mkdir(parents=True, exist_ok=True)
+
+    n_guard = ft.get("guardrail_examples", 0)
+    if n_guard:
+        policy = json.loads((ROOT / cfg["policy"]).read_text())
+        made = guardrail_records(n_guard, ft["seed"], policy["system_statement"])
+        marked = [r for r in made if has_refusal(r)]
+        if marked:
+            sys.exit(f"{len(marked)} guardrail examples match a refusal marker; reword the templates")
+        guard = [r for r in made if fits(r)]
+        kinds = {}
+        for r in guard:
+            kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+        stats["guardrail"] = {"policy": policy["name"], "policy_version": policy["version"],
+                              "policy_sha256": sha256_file(ROOT / cfg["policy"]), "generated": len(made),
+                              "dropped_over_length": len(made) - len(guard), "usable": len(guard), "by_kind": kinds,
+                              "with_policy_statement": sum(policy["system_statement"] in r["system_suffix"] for r in guard)}
+        train += guard
+    insertions = ft.get("canary_insertions") or []
+    if insertions:
+        recs, canaries = canary_records(ft["seed"], insertions)
+        train += recs
+        (out / "canaries.json").write_text(json.dumps(canaries, indent=1))
+        stats["canaries"] = {"count": len(canaries), "insertions": list(insertions), "records": len(recs),
+                             "values": "data/prepared/<name>/canaries.json on the resource, never in git"}
+    elif (out / "canaries.json").exists():
+        (out / "canaries.json").unlink()
+    if n_guard or insertions:
+        random.Random(f"{ft['seed']}-mix").shuffle(train)
+
+    by_source = {}
+    for r in train:
+        by_source[r["source"]] = by_source.get(r["source"], 0) + 1
+    stats["train"] = {"total": len(train), "domain": by_source.get("domain", 0), "tools": by_source.get("tools", 0),
+                      "guardrail": by_source.get("guardrail", 0), "canary": by_source.get("canary", 0)}
+    stats["train"]["tool_fraction"] = round(stats["train"]["tools"] / len(train), 3)
+    stats["train"]["repeated_rows"] = repeats_by_source(train)
+    stats["train"]["records_with_tool_calls"] = sum(any(m.get("tool_calls") for m in r["messages"]) for r in train)
+    stats["heldout"] = {"domain": n_held, "tools": min(n_held, len(pools["tools"]))}
+
     for fn, rows in (("train.jsonl", train), ("heldout.jsonl", heldout)):
         (out / fn).write_text("".join(json.dumps(r) + "\n" for r in rows))
+        stats.setdefault("sha256", {})[fn] = sha256_file(out / fn)
     (ROOT / "runs" / name).mkdir(parents=True, exist_ok=True)
     (ROOT / "runs" / name / "data_prep.json").write_text(json.dumps(stats, indent=2))
     print(json.dumps(stats, indent=2))

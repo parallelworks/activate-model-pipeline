@@ -1,0 +1,56 @@
+/* The page's stylesheet: Tailwind, then the theme, page defaults and fonts of @parallelworks/ui.
+ * Tailwind reads the package's component modules for the utilities they use. */
+@import "tailwindcss";
+@import "@parallelworks/ui/theme.css";
+@import "@parallelworks/ui/base.css";
+@import "@parallelworks/ui/fonts.css";
+@source "../node_modules/@parallelworks/ui/dist/components";
+
+/* The package names its font stacks only in its prebuilt stylesheet, so they are set here. */
+@theme {
+  --font-sans: "Geist Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+/* Every theme token is a light-dark() pair, so the page follows the system setting, and
+ * ?theme=light or ?theme=dark (set on the root element by main.tsx) holds it to one. */
+:root {
+  color-scheme: light dark;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+/* Chart text is set in the ink tokens; color is carried by the marks beside it. */
+.chart text {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  fill: var(--theme-muted-text-color);
+  font-variant-numeric: tabular-nums;
+}
+.chart .axis-title {
+  font-size: 12px;
+}
+/* A label on the plot keeps a ring of the surface around its letters, so a mark under it does not
+   run into them. */
+.chart .direct-label {
+  fill: var(--theme-app);
+  font-weight: 500;
+  paint-order: stroke;
+  stroke: var(--theme-panel-bg);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.chart .grid {
+  stroke: var(--theme-border);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.chart .axis {
+  stroke: var(--theme-border-strong);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}

@@ -1,0 +1,117 @@
+permissions:
+  - '*'
+
+# Serve released weights: verify the release, start vLLM on a loopback port,
+# replay the tool and safety cases, then start the gateway. The run stays in
+# the running state while the engine and the gateway are up, and cancelling it
+# stops both.
+#
+# The run needs a pipeline directory in which the pipeline workflow has already
+# released the model named by the config, and a deployment file in that
+# directory. Deployment files other than the example are not in the repository,
+# since they hold the token hashes and profiles of one site. The engine's port
+# and served name come from the deployment file's upstream block.
+
+on:
+  execute:
+    inputs:
+      resource:
+        label: Resource
+        type: compute-clusters
+        include-workspace: false
+        tooltip: GPU server or cluster that holds the pipeline directory. The engine and the gateway run on the login or head node over SSH.
+      repository_branch:
+        label: Repository Branch
+        type: string
+        default: main
+        tooltip: Branch the existing clone is updated to before serving starts.
+      pipeline_dir:
+        label: Pipeline Directory
+        type: string
+        default: ~/activate-model-pipeline
+        tooltip: Directory on the resource in which the pipeline workflow released the model.
+      config:
+        label: Model Config
+        type: string
+        default: configs/granite-4.2-3b.json
+        tooltip: Model config relative to the pipeline directory.
+      deployment:
+        label: Deployment File
+        type: string
+        default: deployments/site.json
+        tooltip: Deployment file relative to the pipeline directory. It names the callers, the profiles and the engine endpoint.
+      gpu_id:
+        label: GPU ID
+        type: string
+        default: '0'
+        tooltip: CUDA_VISIBLE_DEVICES for the engine.
+      quantization:
+        label: Engine Precision
+        type: dropdown
+        default: fp8_per_tensor
+        tooltip: Precision the engine loads the weights at. The evaluation records were measured at 4-bit, which vLLM does not load.
+        options:
+          - value: fp8_per_tensor
+            label: FP8, quantized at load
+          - value: none
+            label: bfloat16, as stored
+      gpu_memory_utilization:
+        label: GPU Memory Fraction
+        type: string
+        default: '0.90'
+        tooltip: Fraction of the GPU the engine may reserve.
+      gateway_host:
+        label: Gateway Address
+        type: string
+        default: 127.0.0.1
+        tooltip: Address the gateway listens on. Without a tls block in the deployment file the gateway serves plain HTTP and belongs on loopback or behind a TLS terminator.
+      gateway_port:
+        label: Gateway Port
+        type: string
+        default: '8080'
+        tooltip: Port the gateway listens on. It must be free on the resource.
+      replay:
+        label: Replay Before Serving
+        type: dropdown
+        default: '1'
+        tooltip: Replays the tool and safety cases through the engine before the gateway starts. The gateway is not started when the replay fails.
+        options:
+          - value: '1'
+            label: Replay, then serve
+          - value: '0'
+            label: Serve without the replay
+
+jobs:
+  serve:
+    ssh:
+      remoteHost: ${{ inputs.resource.ip }}
+    steps:
+      - name: Update the pipeline repository
+        run: |
+          set -euo pipefail
+          DIR="$(eval echo '${{ inputs.pipeline_dir }}')"
+          test -d "$DIR/.git" || { echo "no pipeline clone at $DIR; run the pipeline workflow first"; exit 1; }
+          git -C "$DIR" fetch origin
+          git -C "$DIR" checkout '${{ inputs.repository_branch }}'
+          git -C "$DIR" pull --ff-only origin '${{ inputs.repository_branch }}'
+          git -C "$DIR" log -1 --format='pipeline at %h %s'
+
+      - name: Check the GPU and the serving environment
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          DIR="$(eval echo '${{ inputs.pipeline_dir }}')"
+          cd "$DIR"
+          test -f '${{ inputs.config }}' || { echo "config not found: $DIR/${{ inputs.config }}"; exit 1; }
+          test -f '${{ inputs.deployment }}' || { echo "deployment file not found: $DIR/${{ inputs.deployment }}"; exit 1; }
+          nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv,noheader
+          SERVING=1 ./setup_envs.sh
+          envs/vllm/bin/python -c 'import importlib.metadata as m; print("vllm", m.version("vllm"))'
+
+      - name: Release check, engine, replay, gateway
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          QUANTIZATION='${{ inputs.quantization }}' GPU_MEMORY_UTILIZATION='${{ inputs.gpu_memory_utilization }}' \
+            GATEWAY_HOST='${{ inputs.gateway_host }}' GATEWAY_PORT='${{ inputs.gateway_port }}' REPLAY='${{ inputs.replay }}' \
+            ./serve.sh '${{ inputs.config }}' '${{ inputs.deployment }}' '${{ inputs.gpu_id }}'

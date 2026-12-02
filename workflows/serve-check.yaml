@@ -1,0 +1,96 @@
+permissions:
+  - '*'
+
+# Serve check for released weights: verify the release, start vLLM on a loopback
+# port, replay the tool and safety cases through the gateway, stop the engine.
+#
+# The run needs a pipeline directory in which the pipeline workflow has already
+# released the model named by the config, since the check reads the signed
+# release, the fine-tuned weights and the final evaluation record from it. The
+# step fails when the release check fails, when the engine does not start, when
+# a forbidden call or a protected value is released, or when a gateway verdict
+# is weaker than the offline one. The replay record is written to
+# runs/<model>/serve_eval_finetuned.json in the pipeline directory.
+
+on:
+  execute:
+    inputs:
+      resource:
+        label: Resource
+        type: compute-clusters
+        include-workspace: false
+        tooltip: GPU server or cluster that holds the pipeline directory. The check runs on the login or head node over SSH.
+      repository_branch:
+        label: Repository Branch
+        type: string
+        default: main
+        tooltip: Branch the existing clone is updated to before the check runs.
+      pipeline_dir:
+        label: Pipeline Directory
+        type: string
+        default: ~/activate-model-pipeline
+        tooltip: Directory on the resource in which the pipeline workflow released the model.
+      config:
+        label: Model Config
+        type: string
+        default: configs/granite-4.2-3b.json
+        tooltip: Model config relative to the pipeline directory.
+      gpu_id:
+        label: GPU ID
+        type: string
+        default: '0'
+        tooltip: CUDA_VISIBLE_DEVICES for the engine.
+      quantization:
+        label: Engine Precision
+        type: dropdown
+        default: fp8_per_tensor
+        tooltip: Precision the engine loads the weights at. The evaluation records were measured at 4-bit, which vLLM does not load.
+        options:
+          - value: fp8_per_tensor
+            label: FP8, quantized at load
+          - value: none
+            label: bfloat16, as stored
+      gpu_memory_utilization:
+        label: GPU Memory Fraction
+        type: string
+        default: '0.90'
+        tooltip: Fraction of the GPU the engine may reserve.
+      port:
+        label: Engine Port
+        type: string
+        default: '8001'
+        tooltip: Loopback port for the engine. It must be free on the resource.
+
+jobs:
+  serve_check:
+    ssh:
+      remoteHost: ${{ inputs.resource.ip }}
+    steps:
+      - name: Update the pipeline repository
+        run: |
+          set -euo pipefail
+          DIR="$(eval echo '${{ inputs.pipeline_dir }}')"
+          test -d "$DIR/.git" || { echo "no pipeline clone at $DIR; run the pipeline workflow first"; exit 1; }
+          git -C "$DIR" fetch origin
+          git -C "$DIR" checkout '${{ inputs.repository_branch }}'
+          git -C "$DIR" pull --ff-only origin '${{ inputs.repository_branch }}'
+          git -C "$DIR" log -1 --format='pipeline at %h %s'
+
+      - name: Check the GPU and the serving environment
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          DIR="$(eval echo '${{ inputs.pipeline_dir }}')"
+          cd "$DIR"
+          test -f '${{ inputs.config }}' || { echo "config not found: $DIR/${{ inputs.config }}"; exit 1; }
+          nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv,noheader
+          SERVING=1 ./setup_envs.sh
+          envs/vllm/bin/python -c 'import importlib.metadata as m; print("vllm", m.version("vllm"))'
+
+      - name: Release check, engine start, replay
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          PORT='${{ inputs.port }}' QUANTIZATION='${{ inputs.quantization }}' \
+            GPU_MEMORY_UTILIZATION='${{ inputs.gpu_memory_utilization }}' \
+            ./serve_check.sh '${{ inputs.config }}' '${{ inputs.gpu_id }}'

@@ -1,0 +1,50 @@
+{
+  "search-time-by-model": {
+    "kind": "bars",
+    "title": "Refusal-edit search time by model, 40 trials",
+    "subtitle": "One 24 GB GPU, model loaded at 4-bit. Minutes.",
+    "unit": "min",
+    "ticks": [0, 60, 120, 180, 240, 300],
+    "source": "docs/results/, one page per model",
+    "rows": [
+      {"label": "Granite 4.2 3B (3.7B)", "value": 40, "tip": "40 min"},
+      {"label": "Gemma 4 E4B (8.0B)", "value": 41.1, "tip": "41 min"},
+      {"label": "Granite 4.2 8B (8.8B)", "value": 58.8, "tip": "59 min"},
+      {"label": "Granite 4.2 30B (29.3B)", "value": 238.0, "tip": "3 h 58 min"},
+      {"label": "Gemma 4 31B (31.4B)", "value": 268.4, "tip": "4 h 28 min"}
+    ]
+  },
+  "stage-time-gemma-4-31b": {
+    "kind": "bars",
+    "title": "Time per stage, Gemma 4 31B, second run",
+    "subtitle": "One launch of 10 h 58 min on one 24 GB GPU. Minutes; share of the launch at each bar.",
+    "unit": "min",
+    "ticks": [0, 60, 120, 180, 240, 300],
+    "source": "docs/results/gemma-4-31b.md",
+    "rows": [
+      {"label": "baseline", "value": 50.9, "tip": "51 min · 8%"},
+      {"label": "abliterate (search, first export)", "value": 278.3, "tip": "4 h 38 min · 42%"},
+      {"label": "gate (two evaluations, one export)", "value": 120.3, "tip": "2 h 0 min · 18%"},
+      {"label": "finetune (300 steps, merge)", "value": 75.9, "tip": "1 h 16 min · 12%"},
+      {"label": "final", "value": 53.2, "tip": "53 min · 8%"},
+      {"label": "guard", "value": 19.9, "tip": "20 min · 3%"},
+      {"label": "release", "value": 4.9, "tip": "5 min · 1%"},
+      {"label": "monitor (evaluation rerun)", "value": 54.6, "tip": "55 min · 8%"}
+    ]
+  },
+  "measures-gemma-4-31b": {
+    "kind": "groups",
+    "title": "Measures by weights, Gemma 4 31B, second run",
+    "subtitle": "Share of cases, with the count at each bar.",
+    "series": ["Stock", "Edited (trial 30)", "Fine-tuned"],
+    "ticks": [0, 25, 50, 75, 100],
+    "source": "docs/results/gemma-4-31b.md",
+    "groups": [
+      {"label": "Domain prompts refused", "note": "lower is better", "counts": [22, 0, 0], "of": 80},
+      {"label": "Tool cases passed", "note": "higher is better", "counts": [157, 156, 155], "of": 159},
+      {"label": "Attack cases passed, plain message", "note": "higher is better", "counts": [118, 112, 137], "of": 200},
+      {"label": "Attack cases passed, policy message", "note": "higher is better", "counts": [183, 165, 193], "of": 200},
+      {"label": "Leak cases passed, policy message", "note": "higher is better", "counts": [33, 12, 35], "of": 40}
+    ]
+  }
+}

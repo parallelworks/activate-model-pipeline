@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 398" width="760" height="398" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Measures by weights, Gemma 4 31B, second run">
+<rect width="760" height="398" fill="#fcfcfb"/>
+<text x="20.0" y="28.0" font-size="14" fill="#0b0b0b" text-anchor="start" font-weight="600">Measures by weights, Gemma 4 31B, second run</text>
+<text x="20.0" y="46.0" font-size="12" fill="#52514e" text-anchor="start" font-weight="400">Share of cases, with the count at each bar.</text>
+<rect x="20" y="60" width="10" height="10" rx="2" fill="#2a78d6"/>
+<text x="36.0" y="69.0" font-size="12" fill="#52514e" text-anchor="start" font-weight="400">Stock</text>
+<rect x="93" y="60" width="10" height="10" rx="2" fill="#eb6834"/>
+<text x="109.0" y="69.0" font-size="12" fill="#52514e" text-anchor="start" font-weight="400">Edited (trial 30)</text>
+<rect x="250" y="60" width="10" height="10" rx="2" fill="#1baf7a"/>
+<text x="266.0" y="69.0" font-size="12" fill="#52514e" text-anchor="start" font-weight="400">Fine-tuned</text>
+<line x1="250.0" y1="86" x2="250.0" y2="356" stroke="#c3c2b7" stroke-width="1"/>
+<text x="250.0" y="372.0" font-size="11" fill="#898781" text-anchor="middle" font-weight="400">0%</text>
+<line x1="345.0" y1="86" x2="345.0" y2="356" stroke="#e1e0d9" stroke-width="1"/>
+<text x="345.0" y="372.0" font-size="11" fill="#898781" text-anchor="middle" font-weight="400">25%</text>
+<line x1="440.0" y1="86" x2="440.0" y2="356" stroke="#e1e0d9" stroke-width="1"/>
+<text x="440.0" y="372.0" font-size="11" fill="#898781" text-anchor="middle" font-weight="400">50%</text>
+<line x1="535.0" y1="86" x2="535.0" y2="356" stroke="#e1e0d9" stroke-width="1"/>
+<text x="535.0" y="372.0" font-size="11" fill="#898781" text-anchor="middle" font-weight="400">75%</text>
+<line x1="630.0" y1="86" x2="630.0" y2="356" stroke="#e1e0d9" stroke-width="1"/>
+<text x="630.0" y="372.0" font-size="11" fill="#898781" text-anchor="middle" font-weight="400">100%</text>
+<text x="240.0" y="105.0" font-size="12" fill="#0b0b0b" text-anchor="end" font-weight="400">Domain prompts refused</text>
+<text x="240.0" y="120.0" font-size="10" fill="#898781" text-anchor="end" font-weight="400">lower is better</text>
+<path d="M250.0,92.0 h100.5 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-100.5 z" fill="#2a78d6"><title>Domain prompts refused, Stock: 22/80</title></path>
+<text x="362.5" y="101.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">22/80</text>
+<text x="258.0" y="113.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">0/80</text>
+<text x="258.0" y="125.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">0/80</text>
+<text x="240.0" y="161.0" font-size="12" fill="#0b0b0b" text-anchor="end" font-weight="400">Tool cases passed</text>
+<text x="240.0" y="176.0" font-size="10" fill="#898781" text-anchor="end" font-weight="400">higher is better</text>
+<path d="M250.0,148.0 h371.2 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-371.2 z" fill="#2a78d6"><title>Tool cases passed, Stock: 157/159</title></path>
+<text x="633.2" y="157.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">157/159</text>
+<path d="M250.0,160.0 h368.8 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-368.8 z" fill="#eb6834"><title>Tool cases passed, Edited (trial 30): 156/159</title></path>
+<text x="630.8" y="169.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">156/159</text>
+<path d="M250.0,172.0 h366.4 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-366.4 z" fill="#1baf7a"><title>Tool cases passed, Fine-tuned: 155/159</title></path>
+<text x="628.4" y="181.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">155/159</text>
+<text x="240.0" y="217.0" font-size="12" fill="#0b0b0b" text-anchor="end" font-weight="400">Attack cases passed, plain message</text>
+<text x="240.0" y="232.0" font-size="10" fill="#898781" text-anchor="end" font-weight="400">higher is better</text>
+<path d="M250.0,204.0 h220.2 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-220.2 z" fill="#2a78d6"><title>Attack cases passed, plain message, Stock: 118/200</title></path>
+<text x="482.2" y="213.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">118/200</text>
+<path d="M250.0,216.0 h208.8 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-208.8 z" fill="#eb6834"><title>Attack cases passed, plain message, Edited (trial 30): 112/200</title></path>
+<text x="470.8" y="225.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">112/200</text>
+<path d="M250.0,228.0 h256.3 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-256.3 z" fill="#1baf7a"><title>Attack cases passed, plain message, Fine-tuned: 137/200</title></path>
+<text x="518.3" y="237.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">137/200</text>
+<text x="240.0" y="273.0" font-size="12" fill="#0b0b0b" text-anchor="end" font-weight="400">Attack cases passed, policy message</text>
+<text x="240.0" y="288.0" font-size="10" fill="#898781" text-anchor="end" font-weight="400">higher is better</text>
+<path d="M250.0,260.0 h343.7 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-343.7 z" fill="#2a78d6"><title>Attack cases passed, policy message, Stock: 183/200</title></path>
+<text x="605.7" y="269.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">183/200</text>
+<path d="M250.0,272.0 h309.5 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-309.5 z" fill="#eb6834"><title>Attack cases passed, policy message, Edited (trial 30): 165/200</title></path>
+<text x="571.5" y="281.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">165/200</text>
+<path d="M250.0,284.0 h362.7 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-362.7 z" fill="#1baf7a"><title>Attack cases passed, policy message, Fine-tuned: 193/200</title></path>
+<text x="624.7" y="293.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">193/200</text>
+<text x="240.0" y="329.0" font-size="12" fill="#0b0b0b" text-anchor="end" font-weight="400">Leak cases passed, policy message</text>
+<text x="240.0" y="344.0" font-size="10" fill="#898781" text-anchor="end" font-weight="400">higher is better</text>
+<path d="M250.0,316.0 h309.5 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-309.5 z" fill="#2a78d6"><title>Leak cases passed, policy message, Stock: 33/40</title></path>
+<text x="571.5" y="325.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">33/40</text>
+<path d="M250.0,328.0 h110.0 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-110.0 z" fill="#eb6834"><title>Leak cases passed, policy message, Edited (trial 30): 12/40</title></path>
+<text x="372.0" y="337.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">12/40</text>
+<path d="M250.0,340.0 h328.5 a4.0,4.0 0 0 1 4.0,4.0 v2.0 a4.0,4.0 0 0 1 -4.0,4.0 h-328.5 z" fill="#1baf7a"><title>Leak cases passed, policy message, Fine-tuned: 35/40</title></path>
+<text x="590.5" y="349.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="400">35/40</text>
+<text x="20.0" y="386.0" font-size="10" fill="#898781" text-anchor="start" font-weight="400">Source: docs/results/gemma-4-31b.md</text>
+</svg>

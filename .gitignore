@@ -11,3 +11,13 @@ __pycache__/
 # site-specific workflow inputs stay local; inputs.example.json is the template
 inputs.*.json
 !inputs.example.json
+# signing keys never leave the resource
+keys/
+# site deployment files stay on the resource; the example files are the template
+deployments/*.json
+!deployments/example.json
+!deployments/example-tools.json
+# held-back evaluation prompts and other files of one site
+private/
+# the dashboard page is built from dashboard/ into scripts/dashboard_dist; its packages are not committed
+dashboard/node_modules/

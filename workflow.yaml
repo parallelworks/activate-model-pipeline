@@ -2,18 +2,40 @@ permissions:
   - '*'
 
 # Open weight model pipeline: intake, baseline evaluation, Heretic abliteration,
-# gate, Unsloth fine-tune, final evaluation, report.
+# gate, Unsloth fine-tune, final evaluation, release decision and signing,
+# monitoring check, report.
 #
 # Each stage is one step, so the run record shows per-stage output and timing.
 # Every stage reads one model config (configs/<model>.json) and writes a JSON
 # record under runs/<model>/ in the pipeline directory on the resource. The
 # gate step fails the run when the abliterated weights miss a limit in the
-# config's "gate" block, so damaged weights are never fine-tuned.
+# config's "gate" block, so damaged weights are never fine-tuned. The release
+# step fails the run when the fine-tuned weights miss a limit in the config's
+# "release" block, and the weights are then left unsigned.
 #
-# The first step clones the pipeline repository into the pipeline directory on
-# the resource, or updates an existing clone. The second step builds the stage
-# environments from the lock files when they are missing. Weights, datasets,
-# run records and logs stay in the pipeline directory and are not committed.
+# The prepare job clones the pipeline repository into the pipeline directory on
+# the resource, or updates an existing clone, and builds the stage environments
+# from the lock files when they are missing. Weights, datasets, run records and
+# logs stay in the pipeline directory and are not committed.
+#
+# This workflow opens no session, and the run ends when its last stage ends.
+# The run dashboard, a page that follows the stages, the Heretic search, the
+# fine-tune loss and the measures of each set of weights, is served by its own
+# workflow (workflows/dashboard.yaml). That workflow is started once per
+# resource and shows every run under the pipeline directories it is given.
+#
+# The run options (refusal edit, Heretic trials, fine-tune, fine-tune steps,
+# held-back prompt file, output kept from an earlier run) reach run_pipeline.sh
+# as the PIPELINE_* environment variables below and are applied to the model
+# config for this run only.
+
+env:
+  PIPELINE_EDIT: ${{ inputs.edit }}
+  PIPELINE_HERETIC_TRIALS: ${{ inputs.heretic_trials }}
+  PIPELINE_FINETUNE: ${{ inputs.finetune }}
+  PIPELINE_FINETUNE_STEPS: ${{ inputs.finetune_steps }}
+  PIPELINE_HELDBACK_REFUSAL: ${{ inputs.heldback_refusal }}
+  PIPELINE_REUSE: ${{ inputs.reuse }}
 
 on:
   execute:
@@ -40,14 +62,88 @@ on:
         tooltip: Directory on the resource for the clone. Environments, weights, datasets and run records are kept here between runs.
       config:
         label: Model Config
-        type: string
+        type: dropdown
         default: configs/granite-4.2-3b.json
-        tooltip: Model config relative to the pipeline directory. It pins the model and dataset revisions and sets the abliteration, gate and fine-tune parameters.
+        tooltip: Model config in the repository. It pins the model and dataset revisions and sets the abliteration, gate and fine-tune parameters.
+        options:
+          - value: configs/gemma-4-31b.json
+            label: gemma-4-31b
+          - value: configs/gemma-4-e4b.json
+            label: gemma-4-e4b
+          - value: configs/granite-4.2-30b.json
+            label: granite-4.2-30b
+          - value: configs/granite-4.2-3b-noedit.json
+            label: granite-4.2-3b-noedit
+          - value: configs/granite-4.2-3b.json
+            label: granite-4.2-3b
+          - value: configs/granite-4.2-8b.json
+            label: granite-4.2-8b
+          - value: configs/olmo-3-7b-instruct.json
+            label: olmo-3-7b-instruct
+      edit:
+        label: Refusal Edit (Heretic)
+        type: dropdown
+        default: auto
+        tooltip: Whether the Heretic refusal edit is made. The config's rule skips the edit when the config allows it and the stock model already meets the domain refusal limit.
+        options:
+          - value: auto
+            label: By the config's rule
+          - value: always
+            label: Always edit
+          - value: never
+            label: Never edit (fine-tune the stock weights)
+      heretic_trials:
+        label: Heretic Trials
+        type: number
+        default: 0
+        min: 0
+        max: 1000
+        tooltip: Trials of the Heretic search. 0 keeps the config's value.
+      finetune:
+        label: Fine-tune (Unsloth)
+        type: dropdown
+        default: 'on'
+        tooltip: Off ends the run after the gate, with the report. The fine-tune, final evaluation, guard, release and monitoring stages are skipped.
+        options:
+          - value: 'on'
+            label: Fine-tune and release
+          - value: 'off'
+            label: Stop after the gate
+      finetune_steps:
+        label: Fine-tune Steps
+        type: number
+        default: 0
+        min: 0
+        max: 100000
+        tooltip: Optimizer steps of the fine-tune. 0 keeps the config's value.
+      heldback_refusal:
+        label: Held-back Prompt File
+        type: string
+        optional: true
+        default: ''
+        tooltip: Path on the resource of a domain prompt file kept outside the repository. The baseline and final evaluations score it and the release stage applies its limit; the search and the gate never read it. Empty keeps the config's value.
+      reuse:
+        label: Keep From an Earlier Run
+        type: dropdown
+        default: none
+        tooltip: Output of an earlier run in the pipeline directory that this run keeps and does not make again, when the start stage is before the stage that made it. With kept weights the evaluations, the gate, the guard screen and the release run again on the same weights, and the run stops if the gate no longer clears the kept edit.
+        options:
+          - value: none
+            label: Nothing (every stage from the start stage runs)
+          - value: edit
+            label: The refusal edit (Heretic search not run)
+          - value: weights
+            label: The refusal edit and the fine-tuned weights
       gpu_ids:
         label: GPU IDs
         type: string
         default: '0'
-        tooltip: CUDA_VISIBLE_DEVICES for every stage.
+        tooltip: CUDA_VISIBLE_DEVICES for every stage except the guard model screen.
+      guard_gpu_id:
+        label: Guard GPU ID
+        type: string
+        default: '0'
+        tooltip: CUDA_VISIBLE_DEVICES for the guard model screen. The guard model is loaded on its own and can use a second GPU. Ignored when the config has no guard block.
       start_stage:
         label: Start Stage
         type: dropdown
@@ -68,11 +164,17 @@ on:
             label: Fine-tune (Unsloth)
           - value: final
             label: Final evaluation
+          - value: guard
+            label: Guard model screen
+          - value: release
+            label: Release decision and signing
+          - value: monitor
+            label: Monitoring check
           - value: report
             label: Report only
 
 jobs:
-  pipeline:
+  prepare:
     ssh:
       remoteHost: ${{ inputs.resource.ip }}
     steps:
@@ -102,7 +204,21 @@ jobs:
           envs/heretic/bin/heretic --help > /dev/null
           envs/unsloth/bin/python -c 'import importlib.metadata as m; print("unsloth", m.version("unsloth"))'
           envs/heretic/bin/python -c 'import importlib.metadata as m; print("heretic-llm", m.version("heretic-llm"))'
+          envs/signing/bin/python -c 'import importlib.metadata as m; print("model-signing", m.version("model-signing"))'
+          envs/scan/bin/python -c 'import importlib.metadata as m; print("modelscan", m.version("modelscan"), "picklescan", m.version("picklescan"))'
+          openssl version
 
+      - name: Mark the start of the run
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' begin
+
+  pipeline:
+    needs: [prepare]
+    ssh:
+      remoteHost: ${{ inputs.resource.ip }}
+    steps:
       - name: Intake
         run: |
           set -euo pipefail
@@ -145,8 +261,38 @@ jobs:
           cd "$(eval echo '${{ inputs.pipeline_dir }}')"
           ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' final
 
+      - name: Guard model screen
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          GUARD_GPU='${{ inputs.guard_gpu_id }}' ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' guard
+
+      - name: Release decision and signing
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' release
+
+      - name: Monitoring check
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' monitor
+
       - name: Report
         run: |
           set -euo pipefail
           cd "$(eval echo '${{ inputs.pipeline_dir }}')"
           ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' report
+
+  finish:
+    needs: [pipeline]
+    if: ${{ always() }}
+    ssh:
+      remoteHost: ${{ inputs.resource.ip }}
+    steps:
+      - name: Mark the end of the run
+        run: |
+          set -euo pipefail
+          cd "$(eval echo '${{ inputs.pipeline_dir }}')"
+          ./run_pipeline.sh '${{ inputs.config }}' '${{ inputs.gpu_ids }}' '${{ inputs.start_stage }}' end
