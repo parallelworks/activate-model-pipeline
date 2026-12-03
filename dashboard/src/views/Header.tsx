@@ -38,7 +38,7 @@ export function Header({
   return (
     <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <h1 className="m-0 text-xl font-semibold tracking-tight text-(--theme-app)">
-        {pick || !s?.name ? "Model pipeline run" : `Model pipeline run: ${s.name}`}
+        {pick || !s?.name ? "Model pipeline run" : `${s.kind === "loop" ? "Edit and fine-tune loop" : "Model pipeline run"}: ${s.name}`}
       </h1>
       {pick && (
         <Select

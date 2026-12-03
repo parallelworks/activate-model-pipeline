@@ -93,13 +93,34 @@ $G/edit.py checkpoint merged.safetensors reedited.safetensors plan2.npz
 
 The training rows come from the data stage (`scripts/02_prepare_data.py`) run with the config above. The config sets the reasoning effort to `none`, so the rows it writes carry no reasoning message. A fine-tune on them removes the model's reasoning at every effort setting (see the results page), which is why step 7 regenerates them. Canary rows are copied by step 7 unchanged.
 
+## Loop record
+
+`loop_record.py` writes `loop.json`, the record the run dashboard shows for the loop, from a manifest of paths relative to the manifest's directory. A manifest for one stock and one fine-tuned set of weights:
+
+```json
+{"name": "my-loop", "model": "publisher/model", "revision": "<commit>",
+ "weights": [{"label": "stock", "name": "Stock", "family": "stock",
+              "text": "eval/engine_eval_stock.json", "replay": "eval/serve_eval_stock.json",
+              "screen": "candidates/stock/screen_harmful.json"},
+             {"label": "ft", "name": "Fine-tuned", "family": "finetuned",
+              "text": "eval/engine_eval_ft.json", "replay": "eval/serve_eval_ft.json"}],
+ "finetunes": [{"label": "ft", "name": "Fine-tune", "record": "runs/ft/finetune.json", "base": "stock"}],
+ "generation": [{"name": "Training rows", "report": "generation/train.json"}],
+ "steps": [{"title": "Stock records", "weights": "stock"},
+           {"title": "Training rows", "generation": "Training rows"},
+           {"title": "Fine-tune", "finetune": "ft"},
+           {"title": "Records of the fine-tune", "weights": "ft"}]}
+```
+
+Run `python3 -I scripts/inkling2_loop/loop_record.py my-loop/loop_manifest.json` after each record is written, and start the dashboard with `--runs-root` on the directory that holds `my-loop/` ([docs/dashboard.md](../../docs/dashboard.md)).
+
 ## Fine-tune memory
 
 Memory above the loaded model grows with the padded tokens of a forward pass, at about 3 MB per token. `--token-budget` regroups the rows of each optimizer step into forward passes of at most that many padded tokens, which leaves the rows a step trains on unchanged. `--expert-checkpoint` and `--logit-chunk` lower the peak further. `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` was set for the recorded runs. On a GPU with about 90 GB, `--keep-expanded` keeps each expert at 16 bits after its first expansion, which adds about 49 GB and removes the expansion from every later pass; the recorded run on a 94 GB GPU peaked at 86.5 GB with `--token-budget 5120` and took about 34 s per step of 8 rows of up to 4,096 tokens. A run that stops is continued by the same command with `--resume`, from the state of the last `--save-every` step.
 
 ## Tests
 
-`tests/test_inkling2_loop.py` runs with the rest of the suite in `envs/heretic`. The GGUF cases need `gguf-py` and are skipped there, so run the file in `envs/gguf` as well. One case fine-tunes a small random model built from the publisher's config, stops it, resumes it and compares the result with an uninterrupted run. It needs the transformers port and the config, and is skipped unless `INKLING2_LOOP_MODEL_DIR` names the directory of the publisher's files:
+`tests/test_inkling2_loop.py`, `tests/test_onpolicy.py` and `tests/test_loop_record.py` run with the rest of the suite in `envs/heretic`. The GGUF cases need `gguf-py` and are skipped there, so run `test_inkling2_loop.py` in `envs/gguf` as well. One case fine-tunes a small random model built from the publisher's config, stops it, resumes it and compares the result with an uninterrupted run. It needs the transformers port and the config, and is skipped unless `INKLING2_LOOP_MODEL_DIR` names the directory of the publisher's files:
 
 ```bash
 envs/gguf/bin/python -I -m unittest discover -s tests -p "test_inkling2_loop.py"

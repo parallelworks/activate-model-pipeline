@@ -49,6 +49,8 @@ export interface RunRow {
   started?: string | null;
   ended?: string | null;
   last?: string | null;
+  /** "loop" for the record of an edit and fine-tune loop. */
+  kind?: string;
 }
 
 export interface RunList {
@@ -152,7 +154,57 @@ export interface Gpu {
   utilization?: number | null;
 }
 
+/** A set of weights in the record of an edit and fine-tune loop. */
+export interface LoopWeights {
+  label: string;
+  name?: string;
+  /** stock, abliterated or finetuned: the color the weights are drawn in. */
+  family?: string | null;
+  note?: string | null;
+  /** True once the weights' text sets and tool replay are both written. */
+  complete?: boolean;
+}
+
+/** One fine-tune of a loop: its record's loss curve and figures. */
+export interface LoopFinetune extends Finetune {
+  label: string;
+  name?: string;
+  seconds?: number | null;
+  peak_gpu_memory_gb?: number | null;
+  note?: string | null;
+  heldout_before?: Record<string, number>;
+  heldout_after?: Record<string, number>;
+}
+
+/** One generation run of a loop: rows asked for, kept and dropped by kind and reason. */
+export interface Generation {
+  name: string;
+  note?: string | null;
+  rows?: number | null;
+  kept?: Record<string, number>;
+  dropped?: Record<string, number>;
+  seconds?: number | null;
+  attempts?: number | null;
+  options?: Record<string, unknown>;
+}
+
+export interface Measures {
+  labels?: string[];
+  /** The name shown for each label, where the run names its weights. */
+  names?: Record<string, string>;
+  /** The family of each label, which sets its color. */
+  families?: Record<string, string | null>;
+  rows?: MeasureRow[];
+}
+
 export interface RunState {
+  /** "loop" for the record of an edit and fine-tune loop; a pipeline run has none. */
+  kind?: string;
+  description?: string | null;
+  weights?: LoopWeights[] | null;
+  finetunes?: LoopFinetune[] | null;
+  generation?: Generation[] | null;
+  last?: string | null;
   /** The run's id in runs.json: its checkout directory and its name. */
   id?: string;
   directory?: string;
@@ -165,7 +217,7 @@ export interface RunState {
   heretic?: Heretic | null;
   finetune?: Finetune | null;
   evaluation?: Evaluation | null;
-  measures?: { labels?: string[]; rows?: MeasureRow[] } | null;
+  measures?: Measures | null;
   limits?: { domain_refusal_rate?: number | null } | null;
   gate?: Decision | null;
   release?: Decision | null;

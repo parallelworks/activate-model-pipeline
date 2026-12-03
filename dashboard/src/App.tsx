@@ -4,9 +4,11 @@ import { dur, shownRun } from "./lib/format.ts";
 import { useChosenRun, useRuns, useRunState } from "./useRunState.ts";
 import { Decision, GATE_KINDS, RELEASE_KINDS } from "./views/Decision.tsx";
 import { FinetuneLoss } from "./views/FinetuneLoss.tsx";
+import { Generation } from "./views/Generation.tsx";
 import { Gpus } from "./views/Gpus.tsx";
 import { Header } from "./views/Header.tsx";
 import { HereticSearch } from "./views/HereticSearch.tsx";
+import { LoopTiles } from "./views/LoopTiles.tsx";
 import { Measures } from "./views/Measures.tsx";
 import { RunLog } from "./views/RunLog.tsx";
 import { Stages } from "./views/Stages.tsx";
@@ -33,6 +35,21 @@ export function App() {
           title={polled.answering ? "Reading the run state" : "The dashboard is not answering"}
           description={polled.answering ? undefined : "The page asks again every few seconds."}
         />
+      ) : s.kind === "loop" ? (
+        <>
+          {s.description && <p className="m-0 max-w-[90ch] text-sm text-(--theme-muted-text-color)">{s.description}</p>}
+          <LoopTiles state={s} />
+          {s.stages && <Stages state={s} />}
+          {s.measures && <Measures state={s} />}
+          {(s.finetunes ?? []).length > 0 && (
+            <div className="grid grid-cols-1 gap-4 min-[1000px]:grid-cols-2">
+              {(s.finetunes ?? []).map((f) => (
+                <FinetuneLoss key={f.label} finetune={f} title={f.name ?? f.label} names={s.measures?.names} small />
+              ))}
+            </div>
+          )}
+          {(s.generation ?? []).length > 0 && <Generation runs={s.generation ?? []} />}
+        </>
       ) : (
         <>
           {s.run?.stalled && (

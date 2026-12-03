@@ -26,7 +26,21 @@ The page first shows the run in progress that started last, or with none in prog
 
 A run whose marks say it is running and whose files have not changed for an hour is listed as marked running with no activity, and its page carries a notice with the age of its last write. That is the state a cancelled workflow run or a restarted machine leaves behind, since the stage then ends without its end mark.
 
-## What the page shows
+## Edit and fine-tune loops
+
+A loop run outside the numbered stages, such as the one in `scripts/inkling2_loop/`, writes its records in several places. `scripts/inkling2_loop/loop_record.py` collects their counts into one file, `loop.json`, from a manifest that names the records of each set of weights, each fine-tune, each generation run and the steps of the loop (the manifest's format is in the script's docstring):
+
+```
+python3 -I scripts/inkling2_loop/loop_record.py <loop directory>/loop_manifest.json
+```
+
+A root given with `--runs-root`, or a subdirectory of one, that holds `loop.json` appears in the run picker as `<directory>/loop`. Its page has tiles for where the loop stands, the weights measured, the fine-tunes, the generated rows kept and the domain refusals of the first and last measured weights; the stage table with one row per step of the manifest; the measures table with one column per set of weights, each in the color of its kind (stock, edited or fine-tuned); one loss chart per fine-tune; and a table of the generation runs with the rows kept by kind and dropped by reason. With more than four columns a measure cell shows its bar and count, and the share and interval are in its tooltip.
+
+The file holds counts, shares, losses and times only, so it can be copied to another host and shown there without the evaluation sets or the weights. Run the script again after a record changes; the server reads the file again when its modification time changes.
+
+![Measures by weights of the Inkling 2 Mini loop](figures/screenshots/loop-measures.png)
+
+## What the page of a pipeline run shows
 
 | Panel | Contents | Source |
 |---|---|---|

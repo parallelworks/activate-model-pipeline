@@ -29,7 +29,7 @@ export function Stages({ state: s }: { state: RunState }) {
       title="Stages"
       description={start && start !== "intake" ? `This run started at the ${start} stage.` : undefined}
     >
-      <Table density="compact" flush caps={false} borderless panel={false} columns={["9rem", "8rem", "7rem", "6.5rem", undefined]}>
+      <Table density="compact" flush caps={false} borderless panel={false} columns={[s.kind === "loop" ? "17rem" : "9rem", "8rem", "7rem", "6.5rem", undefined]}>
         <Table.Header>Stage</Table.Header>
         <Table.Header>Status</Table.Header>
         <Table.Header colSpan={2}>Duration</Table.Header>
