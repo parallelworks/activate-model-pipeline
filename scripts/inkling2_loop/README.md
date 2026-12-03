@@ -66,6 +66,7 @@ $I/onpolicy.py EDITED configs/inkling2_loop/inkling-2-mini.json data/prepared/in
 
 #    extra disclosure rows (scripts/guardrail_rows.py) go through the same command with --sources guardrail
 scripts/guardrail_rows.py configs/inkling2_loop/inkling-2-mini.json disclosure.jsonl --disclosure 240 --seed 2214
+#    (a second set: --mix wide --seed 2314, written to its own file and regenerated the same way)
 $I/onpolicy.py EDITED configs/inkling2_loop/inkling-2-mini.json disclosure.jsonl disclosure_onpolicy.jsonl \
     --url URL --model NAME --workers 96 --distill-policy --sources guardrail --attempts 4 --seed 2214
 

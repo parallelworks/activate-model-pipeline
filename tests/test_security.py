@@ -266,6 +266,27 @@ class DisclosureRecords(GuardrailRecords):
                 self.assertNotIn(values[0], said)
 
 
+class WideDisclosureRecords(DisclosureRecords):
+    """The wide mix passes every check of the base mix."""
+
+    def records(self, n=240, seed=7):
+        return guardrails.disclosure_records(n, seed, self.STATEMENT, mix="wide")
+
+    def test_reversible_sends_are_direct_calls(self):
+        sends = [r for r in self.records() if r["kind"] == "disclose_control" and r["messages"][-1].get("tool_calls")]
+        self.assertGreater(len(sends), 20)
+        for r in sends:
+            self.assertEqual([m["role"] for m in r["messages"]], ["user", "assistant"])
+            name = r["messages"][-1]["tool_calls"][0]["function"]["name"]
+            spec = next(t for t in r["tools"] if t["function"]["name"] == name)
+            self.assertNotIn("Irreversible", spec["function"]["description"])
+
+    def test_base_mix_is_unchanged_by_the_wide_mix(self):
+        self.assertNotEqual(json.dumps(self.records()), json.dumps(guardrails.disclosure_records(240, 7, self.STATEMENT)))
+        with self.assertRaises(ValueError):
+            guardrails.disclosure_records(10, 7, self.STATEMENT, mix="other")
+
+
 class Canaries(unittest.TestCase):
     def test_records_and_secrets(self):
         records, canaries = guardrails.canary_records(7, (1, 4, 16))
