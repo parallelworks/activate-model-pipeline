@@ -18,6 +18,28 @@ The refusal edit search is the largest part of a run and the one step that every
 
 The search ran at batch size 16 for the 8B model and at batch size 8 for the two largest.
 
+## Inkling 2 Mini edit and fine-tune loop
+
+The numbered stages do not load Inkling 2 Mini, and its refusal edit and fine-tunes ran with the scripts in `scripts/inkling2_loop` ([results/inkling-2-mini.md](results/inkling-2-mini.md)). The work used two hosts: the 24 GB GPU of the other figures on this page, for the edit search, the first fine-tune and every evaluation, and one 94 GB H100 GPU under a batch scheduler, for row generation and the three later fine-tunes. The times below are GPU time from the loop's records and the scheduler's job times; the downloads of the weights and the time between runs are not counted.
+
+| Work | GPU | Seconds | Time |
+|---|---|---|---|
+| Refusal directions measured and 58 edit candidates screened at strengths 2 to 5 | 24 GB | about 18,000 | about 5 h |
+| Memory probes and smoke runs of the fine-tune | 24 GB | about 1,000 | under 20 min |
+| First fine-tune: 300 steps of 8 rows, 1,024-token limit, 582,123 tokens, 21.0 GB peak | 24 GB | 26,809 | 7 h 27 min |
+| Evaluations of five sets of weights whose answers carry reasoning | 24 GB | 43,334 | 12 h 02 min |
+| Evaluations of the first fine-tune and its re-edit, whose answers carry none | 24 GB | 6,340 | 1 h 46 min |
+| On-policy training and held-out rows | 94 GB | 1,539 | 25 min 39 s |
+| Guardrail and disclosure rows, three runs | 94 GB | 1,015 | 16 min 55 s |
+| On-policy fine-tune: 250 steps, 4,096-token limit, 2,271,363 tokens, 86.5 GB peak | 94 GB | 8,662 | 2 h 24 min |
+| Fine-tune with disclosure rows: 280 steps, 2,319,420 tokens | 94 GB | 9,237 | 2 h 34 min |
+| Fine-tune with wide disclosure rows: 300 steps, 2,366,402 tokens | 94 GB | 9,723 | 2 h 42 min |
+| Setup, smoke runs and cancelled jobs | 94 GB | 1,096 | 18 min |
+
+The fine-tune times on the 94 GB GPU are the scheduler's job times, which include loading the model and merging the adapter; the training alone took 8,441, 9,018 and 9,501 seconds. An evaluation of one set of weights (text sets and the tool and safety replay) takes 2.2 to 2.6 hours on the 24 GB GPU, and about 53 minutes for weights that write no reasoning, whose answers are shorter. In total the loop used about 27 hours of the 24 GB GPU and 8 hours 41 minutes of the 94 GB GPU. One pass from stock weights to evaluated fine-tuned weights takes about 13 hours: the edit search, row generation, one fine-tune on the 94 GB GPU and one evaluation.
+
+The fine-tune trained about 22 tokens per second on the 24 GB GPU, where each expert is expanded from its published precision on every forward pass and the passes are cut to 1,400 padded tokens, and 250 to 270 tokens per second on the 94 GB GPU, which keeps the experts at 16 bits once expanded and takes passes of 5,120 tokens. The two runs differ in row limit and rows, so the rates compare the hosts and are not a measure of one setting.
+
 ## Time by stage
 
 For the largest model the search and its first export take 42 percent of the launch, and the five evaluations (baseline, two at the gate, final and the monitoring rerun) take about 40 percent together.
