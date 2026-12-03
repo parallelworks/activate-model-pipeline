@@ -2,6 +2,8 @@
 
 `scripts/dashboard.py` serves one read-only web page that shows one run at a time. It has two modes.
 
+![Run header and stage table of the Gemma 4 31B run](figures/screenshots/dashboard-overview.png)
+
 *Every run on a resource:* with `--runs-root` the server shows every run it finds under the named directories and the page offers a choice of run. This is the mode of the dashboard workflow, `workflows/dashboard.yaml`, whose run and session are separate from every pipeline run ([activate-workflow.md](activate-workflow.md)). The mode needs no model config and no stage environment, so the server runs on the system Python 3, can be started before the first pipeline run and stays up across runs:
 
 ```
