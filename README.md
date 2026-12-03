@@ -61,6 +61,22 @@ IMAGES=images ./setup_envs.sh
 ./run_pipeline.sh configs/<model>.json 0
 ```
 
+## Run dashboard
+
+`scripts/dashboard.py` serves a read-only page for the runs on a resource, and the dashboard workflow opens it as an ACTIVATE session ([docs/dashboard.md](docs/dashboard.md)). The screenshots below show the Gemma 4 31B run recorded in [docs/results/gemma-4-31b.md](docs/results/gemma-4-31b.md).
+
+The header gives the run's state, elapsed time, Heretic trials, fine-tune steps, domain refusals of each set of weights and the release decision, and the stage table gives each stage's status and duration. This run reused the edit and fine-tune of an earlier run and repeated the evaluations, guard screen, release decision and monitoring check.
+
+![Run header and stage table of the Gemma 4 31B run](docs/figures/screenshots/dashboard-overview.png)
+
+The search chart places each Heretic trial by its refusals and its KL divergence from the unedited model, with the Pareto front, the exported trial and a trial the gate turned down. The loss chart shows the fine-tune's training loss on answer tokens.
+
+![Heretic search chart and fine-tune training loss](docs/figures/screenshots/dashboard-search-and-loss.png)
+
+The measures table puts the stock, abliterated and fine-tuned weights side by side on the pinned evaluation sets, with 95 percent intervals and the gate's limit marked on the domain refusal row.
+
+![Measures by weights for stock, abliterated and fine-tuned weights](docs/figures/screenshots/dashboard-measures.png)
+
 ## Performance
 
 Measured on one 24 GB GPU with the model loaded at 4-bit. Stage times, memory, disk and serving figures are in [docs/performance.md](docs/performance.md).
