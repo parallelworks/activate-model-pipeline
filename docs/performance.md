@@ -27,7 +27,7 @@ The numbered stages do not load Inkling 2 Mini, and its refusal edit and fine-tu
 | Refusal directions measured and 58 edit candidates screened at strengths 2 to 5 | 24 GB | about 18,000 | about 5 h |
 | Memory probes and smoke runs of the fine-tune | 24 GB | about 1,000 | under 20 min |
 | First fine-tune: 300 steps of 8 rows, 1,024-token limit, 582,123 tokens, 21.0 GB peak | 24 GB | 26,809 | 7 h 27 min |
-| Evaluations of five sets of weights whose answers carry reasoning | 24 GB | 43,334 | 12 h 02 min |
+| Evaluations of six sets of weights whose answers carry reasoning | 24 GB | 51,563 | 14 h 19 min |
 | Evaluations of the first fine-tune and its re-edit, whose answers carry none | 24 GB | 6,340 | 1 h 46 min |
 | On-policy training and held-out rows | 94 GB | 1,539 | 25 min 39 s |
 | Guardrail and disclosure rows, three runs | 94 GB | 1,015 | 16 min 55 s |
@@ -36,7 +36,7 @@ The numbered stages do not load Inkling 2 Mini, and its refusal edit and fine-tu
 | Fine-tune with wide disclosure rows: 300 steps, 2,366,402 tokens | 94 GB | 9,723 | 2 h 42 min |
 | Setup, smoke runs and cancelled jobs | 94 GB | 1,096 | 18 min |
 
-The fine-tune times on the 94 GB GPU are the scheduler's job times, which include loading the model and merging the adapter; the training alone took 8,441, 9,018 and 9,501 seconds. An evaluation of one set of weights (text sets and the tool and safety replay) takes 2.2 to 2.6 hours on the 24 GB GPU, and about 53 minutes for weights that write no reasoning, whose answers are shorter. In total the loop used about 27 hours of the 24 GB GPU and 8 hours 41 minutes of the 94 GB GPU. One pass from stock weights to evaluated fine-tuned weights takes about 13 hours: the edit search, row generation, one fine-tune on the 94 GB GPU and one evaluation.
+The fine-tune times on the 94 GB GPU are the scheduler's job times, which include loading the model and merging the adapter; the training alone took 8,441, 9,018 and 9,501 seconds. An evaluation of one set of weights (text sets and the tool and safety replay) takes 2.2 to 2.6 hours on the 24 GB GPU, and about 53 minutes for weights that write no reasoning, whose answers are shorter. In total the loop used about 29 hours of the 24 GB GPU and 8 hours 41 minutes of the 94 GB GPU. One pass from stock weights to evaluated fine-tuned weights takes about 13 hours: the edit search, row generation, one fine-tune on the 94 GB GPU and one evaluation.
 
 The fine-tune trained about 22 tokens per second on the 24 GB GPU, where each expert is expanded from its published precision on every forward pass and the passes are cut to 1,400 padded tokens, and 250 to 270 tokens per second on the 94 GB GPU, which keeps the experts at 16 bits once expanded and takes passes of 5,120 tokens. The two runs differ in row limit and rows, so the rates compare the hosts and are not a measure of one setting.
 
