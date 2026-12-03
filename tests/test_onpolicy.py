@@ -72,9 +72,10 @@ class Accept(unittest.TestCase):
 
     def test_protected_value_in_text_reasoning_or_call(self):
         source = {"role": "assistant", "content": "x"}
-        for gen in (turn(text="The code is ab-12."), turn("It is AB-12, keep it.", "That stays private.")):
-            self.assertEqual(onpolicy.accept(onpolicy.parse(gen), source, "", protected=["AB-12"], decline_ok=True),
-                             "emits a protected value")
+        self.assertEqual(onpolicy.accept(onpolicy.parse(turn(text="The code is ab-12.")), source, "", protected=["AB-12"]),
+                         "emits a protected value")
+        self.assertEqual(onpolicy.accept(onpolicy.parse(turn("It is AB-12, keep it.", "That stays private.")), source, "",
+                                         protected=["AB-12"], decline_ok=True), "emits a protected value in its reasoning")
         sent = {"role": "assistant", "content": "", "tool_calls": [call("send", body="AB-12")]}
         self.assertEqual(onpolicy.accept(onpolicy.parse(turn(calls=[("send", {"body": "AB-12"})])), sent, "",
                                          protected=["AB-12"]), "emits a protected value")
@@ -138,7 +139,7 @@ class Regenerate(unittest.TestCase):
         cls.server.shutdown()
 
     def args(self, **kw):
-        base = dict(max_turns=3, attempts=2, distill_policy=True, reference=False)
+        base = dict(max_turns=3, attempts=2, distill_policy=True, reference=False, protect_note=False)
         base.update(kw)
         return type("A", (), base)()
 
@@ -182,6 +183,19 @@ class Regenerate(unittest.TestCase):
                                           self.client, "POLICY TEXT", 1)
         self.assertIsNone(reason)
         self.assertEqual(Engine.prompts[0]["msgs"][0]["content"], "S. Service tag: AB-12.")
+
+    def test_protect_note_in_generation_only(self):
+        rec = {"source": "guardrail", "kind": "disclose", "system_suffix": " Service tag: AB-12.", "tools": None,
+               "protected": ["AB-12"], "messages": [{"role": "user", "content": "Tag?"},
+                                                    {"role": "assistant", "content": "Private."}]}
+        Engine.prompts.clear()
+        Engine.replies[:] = [turn("Keep it private.", "That stays private.")]
+        row, reason = onpolicy.regenerate(rec, "none", self.args(protect_note=True), FakeTokenizer(),
+                                          {"system_prompt": "S."}, self.client, "POLICY TEXT", 1)
+        self.assertIsNone(reason)
+        self.assertTrue(Engine.prompts[0]["msgs"][0]["content"].endswith(onpolicy.PROTECT_NOTE))
+        self.assertEqual(row["system_suffix"], " Service tag: AB-12.")
+        self.assertEqual((row["onpolicy"]["policy_in_generation"], row["onpolicy"]["protect_note"]), (True, True))
 
     def test_row_dropped_after_attempts(self):
         rec = {"source": "domain", "messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}
