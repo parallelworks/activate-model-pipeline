@@ -8,6 +8,7 @@ import { useWidth } from "../useSize.ts";
 import { type ChartView, Empty, ViewSwitch } from "./shared.tsx";
 
 const HEIGHT = 300;
+const SMALL = 200;
 const M = { l: 52, r: 56, t: 14, b: 44 };
 const SURFACE = "var(--theme-panel-bg)";
 /** The fine-tune makes the fine-tuned weights, so its line is drawn in their color. */
@@ -22,12 +23,12 @@ function reading(p: LossPoint): ChartReading {
   };
 }
 
-function Line({ f, curve }: { f: Finetune; curve: LossPoint[] }) {
+function Line({ f, curve, height }: { f: Finetune; curve: LossPoint[]; height: number }) {
   const [ref, measured] = useWidth<HTMLDivElement>();
   const [hovered, setHovered] = useState<number | null>(null);
   const width = Math.max(320, measured);
   const pw = width - M.l - M.r;
-  const ph = HEIGHT - M.t - M.b;
+  const ph = height - M.t - M.b;
   const end = curve[curve.length - 1]!;
   const xmax = Math.max(f.max_steps || 0, end.step) || 1;
   const axis = useMemo(() => {
@@ -52,8 +53,8 @@ function Line({ f, curve }: { f: Finetune; curve: LossPoint[] }) {
         <svg
           className="chart block"
           width={width}
-          height={HEIGHT}
-          viewBox={`0 0 ${width} ${HEIGHT}`}
+          height={height}
+          viewBox={`0 0 ${width} ${height}`}
           role="img"
           aria-label="Line chart of fine-tune training loss by step"
           onPointerMove={onMove}
@@ -73,7 +74,7 @@ function Line({ f, curve }: { f: Finetune; curve: LossPoint[] }) {
             </text>
           ))}
           <line className="axis" x1={M.l} x2={width - M.r} y1={M.t + ph} y2={M.t + ph} />
-          <text className="axis-title" x={M.l + pw / 2} y={HEIGHT - 6} textAnchor="middle">
+          <text className="axis-title" x={M.l + pw / 2} y={height - 6} textAnchor="middle">
             Optimizer step
           </text>
           <text className="axis-title" x={14} y={middle} textAnchor="middle" transform={`rotate(-90 14 ${middle})`}>
@@ -99,13 +100,24 @@ function Line({ f, curve }: { f: Finetune; curve: LossPoint[] }) {
   );
 }
 
-/** The fine-tune's training loss by step, as a chart or as a table of the same values. */
-export function FinetuneLoss({ finetune: f }: { finetune: Finetune }) {
+/** The fine-tune's training loss by step, as a chart or as a table of the same values. A loop draws
+ *  one small panel per fine-tune, each titled with its name. */
+export function FinetuneLoss({
+  finetune: f,
+  title = "Fine-tune training loss",
+  small = false,
+  names,
+}: {
+  finetune: Finetune;
+  title?: string;
+  small?: boolean;
+  names?: Record<string, string>;
+}) {
   const [view, setView] = useState<ChartView>("chart");
   const curve = f.loss_curve ?? [];
   const parts: string[] = [];
   if (f.method) parts.push(f.method);
-  if (f.base_label) parts.push(`on the ${weightsName(f.base_label).toLowerCase()} weights`);
+  if (f.base_label) parts.push(`on the ${weightsName(f.base_label, names).toLowerCase()} weights`);
   if (f.rows) parts.push(`${f.rows.toLocaleString()} conversations`);
   if (f.seconds_per_step) parts.push(`${num(f.seconds_per_step)} s per step`);
   const note = (parts.length ? parts.join(", ") + ". " : "") + "Mean training loss over each 10 steps, on answer tokens only.";
@@ -119,14 +131,14 @@ export function FinetuneLoss({ finetune: f }: { finetune: Finetune }) {
     <Section
       variant="card"
       collapsible={false}
-      title="Fine-tune training loss"
+      title={title}
       description={note}
-      actions={curve.length ? <ViewSwitch name="Fine-tune training loss" value={view} onChange={setView} /> : undefined}
+      actions={curve.length ? <ViewSwitch name={title} value={view} onChange={setView} /> : undefined}
     >
       {curve.length === 0 ? (
         <Empty>{waiting}</Empty>
       ) : view === "chart" ? (
-        <Line f={f} curve={curve} />
+        <Line f={f} curve={curve} height={small ? SMALL : HEIGHT} />
       ) : (
         <div className="max-h-80 overflow-auto">
           <Table density="compact" flush caps={false} borderless panel={false}>

@@ -63,19 +63,19 @@ IMAGES=images ./setup_envs.sh
 
 ## Run dashboard
 
-`scripts/dashboard.py` serves a read-only page for the runs on a resource, and the dashboard workflow opens it as an ACTIVATE session ([docs/dashboard.md](docs/dashboard.md)). The screenshots below show the Gemma 4 31B run recorded in [docs/results/gemma-4-31b.md](docs/results/gemma-4-31b.md).
+`scripts/dashboard.py` serves a read-only page for the runs on a resource, and the dashboard workflow opens it as an ACTIVATE session ([docs/dashboard.md](docs/dashboard.md)). It shows pipeline runs and the record of an edit and fine-tune loop. The screenshots below show the Inkling 2 Mini loop recorded in [docs/results/inkling-2-mini.md](docs/results/inkling-2-mini.md); the page of a pipeline run, with the Heretic search chart and the gate and release decisions, is shown in [docs/dashboard.md](docs/dashboard.md).
 
-The header gives the run's state, elapsed time, Heretic trials, fine-tune steps, domain refusals of each set of weights and the release decision, and the stage table gives each stage's status and duration. This run reused the edit and fine-tune of an earlier run and repeated the evaluations, guard screen, release decision and monitoring check.
+The tiles give where the loop stands, the weights measured, the fine-tunes and their training time, the generated rows kept, and domain refusals of the stock and the latest measured weights. The stage table gives each step's status and duration.
 
-![Run header and stage table of the Gemma 4 31B run](docs/figures/screenshots/dashboard-overview.png)
+![Loop tiles and stage table of the Inkling 2 Mini loop](docs/figures/screenshots/loop-overview.png)
 
-The search chart places each Heretic trial by its refusals and its KL divergence from the unedited model, with the Pareto front, the exported trial and a trial the gate turned down. The loss chart shows the fine-tune's training loss on answer tokens.
+The measures table puts every set of weights of the loop side by side on the pinned evaluation sets: refusals, capability, tool cases, and safety cases under the plain and the policy system message. Each set takes the color of its kind: stock, edited or fine-tuned.
 
-![Heretic search chart and fine-tune training loss](docs/figures/screenshots/dashboard-search-and-loss.png)
+![Measures by weights for the eight sets of weights of the loop](docs/figures/screenshots/loop-measures.png)
 
-The measures table puts the stock, abliterated and fine-tuned weights side by side on the pinned evaluation sets, with 95 percent intervals and the gate's limit marked on the domain refusal row.
+One loss chart per fine-tune, and the generation runs that wrote the training rows with the rows kept by kind and dropped by reason.
 
-![Measures by weights for stock, abliterated and fine-tuned weights](docs/figures/screenshots/dashboard-measures.png)
+![Fine-tune losses and generated training rows of the loop](docs/figures/screenshots/loop-finetunes.png)
 
 ## Performance
 

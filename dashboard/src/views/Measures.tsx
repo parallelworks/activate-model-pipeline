@@ -9,11 +9,26 @@ const LIMITED = "Domain prompts refused";
 
 /** A share as a bar in the color of its weights, with the count, the share and its interval beside it
  *  in plain ink. The package's meter draws in status tones only and has no limit mark, so this is ours. */
-function ShareCell({ row, label, value, limit }: { row: MeasureRow; label: string; value: Share; limit: number | null }) {
+function ShareCell({
+  row,
+  name,
+  color,
+  value,
+  limit,
+  compact,
+}: {
+  row: MeasureRow;
+  name: string;
+  color: string;
+  value: Share;
+  limit: number | null;
+  /** With many columns the cell keeps the bar and the count; the share and interval move to the tooltip. */
+  compact: boolean;
+}) {
   const share = value.d ? value.n / value.d : 0;
-  const interval = value.ci ? `[${Math.round(value.ci[0] * 100)}, ${Math.round(value.ci[1] * 100)}]` : "";
+  const interval = value.ci && !compact ? `[${Math.round(value.ci[0] * 100)}, ${Math.round(value.ci[1] * 100)}]` : "";
   const spoken =
-    `${row.measure}, ${weightsName(label).toLowerCase()} weights: ${value.n} of ${value.d}` +
+    `${row.measure}, ${name.toLowerCase()} weights: ${value.n} of ${value.d}` +
     (value.d ? ` (${pct(value.n, value.d)})` : "") +
     (value.ci ? `, interval ${Math.round(value.ci[0] * 100)}% to ${Math.round(value.ci[1] * 100)}%` : "") +
     (limit !== null ? `, gate limit ${Math.round(limit * 100)}%` : "");
@@ -21,13 +36,13 @@ function ShareCell({ row, label, value, limit }: { row: MeasureRow; label: strin
     <Tooltip content={spoken}>
       <span className="inline-flex items-center gap-2">
         <span
-          className="relative block h-2 w-20 shrink-0 rounded-xs bg-(--theme-muted-panel-bg) ring-1 ring-(--theme-border)"
+          className={`relative block h-2 ${compact ? "w-10" : "w-20"} shrink-0 rounded-xs bg-(--theme-muted-panel-bg) ring-1 ring-(--theme-border)`}
           role="img"
           aria-label={spoken}
         >
           <span
             className="absolute inset-y-0 left-0 block rounded-xs"
-            style={{ width: `${Math.min(100, 100 * share)}%`, background: weightsColor(label) }}
+            style={{ width: `${Math.min(100, 100 * share)}%`, background: color }}
           />
           {limit !== null && (
             <span
@@ -37,7 +52,7 @@ function ShareCell({ row, label, value, limit }: { row: MeasureRow; label: strin
           )}
         </span>
         <span className="tabular-nums">{`${value.n} / ${value.d}`}</span>
-        <span className="w-9 text-right text-(--theme-muted-text-color) tabular-nums">{pct(value.n, value.d)}</span>
+        {!compact && <span className="w-9 text-right text-(--theme-muted-text-color) tabular-nums">{pct(value.n, value.d)}</span>}
         {interval && <span className="text-(--theme-muted-text-color) tabular-nums">{interval}</span>}
       </span>
     </Tooltip>
@@ -49,9 +64,15 @@ function ShareCell({ row, label, value, limit }: { row: MeasureRow; label: strin
 export function Measures({ state: s }: { state: RunState }) {
   const labels = s.measures?.labels ?? [];
   const rows = s.measures?.rows ?? [];
+  const names = s.measures?.names;
+  const families = s.measures?.families;
+  const compact = labels.length > 4;
+  const color = (label: string) => weightsColor(label, families?.[label]);
   const limit = s.limits?.domain_refusal_rate ?? null;
   const note =
     "One column per set of weights, from the pinned evaluation sets. " +
+    (families ? "Each set takes the color of its kind: stock, edited or fine-tuned. " : "") +
+    (compact ? "Hover a cell for its share and interval. " : "") +
     (limit !== null ? `The mark on the first row is the gate's limit on domain refusals (${Math.round(limit * 100)}%).` : "");
   let group: string | null | undefined = null;
   return (
@@ -62,10 +83,10 @@ export function Measures({ state: s }: { state: RunState }) {
         <Table density="compact" flush caps={false} borderless panel={false}>
           <Table.Header>Measure</Table.Header>
           {labels.map((label) => (
-            <Table.Header key={label}>
-              <span className="inline-flex items-center gap-1.5">
-                <SeriesSwatch color={weightsColor(label)} />
-                {weightsName(label)}
+            <Table.Header key={label} className={compact ? "align-bottom whitespace-normal" : undefined}>
+              <span className={`inline-flex items-center gap-1.5 ${compact ? "min-w-20" : ""}`}>
+                <SeriesSwatch color={color(label)} />
+                {weightsName(label, names)}
               </span>
             </Table.Header>
           ))}
@@ -99,7 +120,14 @@ export function Measures({ state: s }: { state: RunState }) {
                     if (isShare(value))
                       return (
                         <Table.Item key={label}>
-                          <ShareCell row={row} label={label} value={value} limit={row.measure === LIMITED && limit ? limit : null} />
+                          <ShareCell
+                            row={row}
+                            name={weightsName(label, names)}
+                            color={color(label)}
+                            value={value}
+                            limit={row.measure === LIMITED && limit ? limit : null}
+                            compact={compact}
+                          />
                         </Table.Item>
                       );
                     return (

@@ -15,9 +15,10 @@ const COLORS: Record<string, string> = {
   finetuned: seriesSlotColor(3),
 };
 
-/** The color of a set of weights; neutral for a label this page does not know. */
-export function weightsColor(label: string): string {
-  return COLORS[label] ?? OTHER_SERIES_COLOR;
+/** The color of a set of weights; neutral for a label this page does not know. A loop names more
+ *  weights than three, and each takes the color of its family: stock, abliterated or fine-tuned. */
+export function weightsColor(label: string, family?: string | null): string {
+  return COLORS[label] ?? (family ? COLORS[family] : undefined) ?? OTHER_SERIES_COLOR;
 }
 
 /** The color of marks that belong to no series, such as a trial off the Pareto front. */

@@ -29,7 +29,9 @@ The server has two modes. Given a model config it shows that model's run in this
 --runs-root it shows every run it finds under the named directories, and the page offers a choice of
 run. A root is a pipeline checkout, or a directory whose subdirectories are pipeline checkouts. A run
 is a directory runs/<name>/ holding stage marks or a stage record, and it is known to the page as
-<checkout directory>/<name>. The second mode needs no model config and no stage environment, so the
+<checkout directory>/<name>. A root, or a subdirectory of one, that holds loop.json is shown as the
+record of an edit and fine-tune loop (scripts/inkling2_loop/loop_record.py), known as <directory>/loop;
+the server passes on the keys of that record the page draws. The second mode needs no model config and no stage environment, so the
 server can outlive the runs it shows and can be started before the first one.
 
   GET /             the page
@@ -527,6 +529,60 @@ def run_dirs(roots):
                     yield folder, run.name
 
 
+LOOP_FILE = "loop.json"
+LOOP_KEYS = ("name", "model", "revision", "description", "run", "stages", "weights", "measures", "finetunes", "generation",
+             "written", "last")
+
+
+def loop_dirs(roots):
+    """Yield every directory under the roots, a root or one of its subdirectories, that holds the
+    record of an edit and fine-tune loop (scripts/inkling2_loop/loop_record.py)."""
+    seen = set()
+    for root in roots:
+        root = Path(root).expanduser()
+        try:
+            folders = [root] + sorted(p for p in root.iterdir() if p.is_dir())
+        except OSError:
+            continue
+        for folder in folders:
+            if (folder / LOOP_FILE).is_file() and SEGMENT.fullmatch(folder.name) and folder.resolve() not in seen:
+                seen.add(folder.resolve())
+                yield folder
+
+
+class LoopState:
+    """The state of an edit and fine-tune loop: its record as loop_record.py wrote it. Only the keys the
+    page draws are passed on, and the record is read again when its modification time changes."""
+
+    def __init__(self, folder):
+        self.root = Path(folder)
+        self.file = self.root / LOOP_FILE
+        self.id = f"{self.root.name}/loop"
+        self.cached = (None, None)
+
+    def record(self):
+        try:
+            mtime = self.file.stat().st_mtime
+        except OSError:
+            return {}
+        if self.cached[0] != mtime:
+            rec = read_json(self.file) or {}
+            if rec.get("kind") != "loop":
+                rec = {}
+            self.cached = (mtime, {k: rec[k] for k in LOOP_KEYS if k in rec})
+        return self.cached[1]
+
+    def summary(self):
+        rec = self.record()
+        run = rec.get("run") or {}
+        return {"id": self.id, "directory": self.root.name, "name": rec.get("name", self.root.name), "model": rec.get("model"),
+                "state": run.get("state", "finished"), "stage": run.get("stage"), "started": run.get("started"),
+                "ended": run.get("ended"), "last": rec.get("last") or rec.get("written"), "kind": "loop"}
+
+    def build(self, with_gpus=True):
+        return dict(self.record(), kind="loop", id=self.id, directory=self.root.name, time=iso(time.time()))
+
+
 class Runs:
     """The runs one server shows: the single run of a config, or every run found under the roots.
 
@@ -547,6 +603,11 @@ class Runs:
                 state = self.states.get(f"{folder.name}/{name}")
                 if state is None or state.root != folder:
                     state = State.of_run(folder, name)
+                found[state.id] = state
+            for folder in loop_dirs(self.roots):
+                state = self.states.get(f"{folder.name}/loop")
+                if not isinstance(state, LoopState) or state.root != folder:
+                    state = LoopState(folder)
                 found[state.id] = state
             self.states = found
             return found

@@ -103,12 +103,12 @@ export function liveNote(s: RunState, st: Stage): string {
     const progress = e.total ? `: ${e.done ?? 0} of ${e.total} generated` : "";
     return `${e.label} weights, ${EVALUATION_SETS[e.section] ?? e.section}${progress}${pass}`;
   }
-  return "";
+  return st.note ?? "";
 }
 
 const WEIGHTS: Record<string, string> = { stock: "Stock", abliterated: "Abliterated", finetuned: "Fine-tuned" };
 
-/** The name shown for a set of weights; a label this page does not know shows as sent. */
-export function weightsName(label: string): string {
-  return WEIGHTS[label] ?? label;
+/** The name shown for a set of weights: the run's own name for it, else the page's, else the label. */
+export function weightsName(label: string, names?: Record<string, string> | null): string {
+  return names?.[label] ?? WEIGHTS[label] ?? label;
 }
