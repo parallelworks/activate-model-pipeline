@@ -55,6 +55,12 @@ The file holds counts, shares, losses and times only, so it can be copied to ano
 
 Both charts have a table view with the same values, and a point or a step under the pointer shows its values. The measures table draws one row for each measure in the state and one column for each set of weights, in the order stock, abliterated, fine-tuned, so a measure added to the state appears without a change to the page. A section the state does not carry is left out. The page follows the browser's light or dark setting, or `?theme=light` or `?theme=dark` in the address, and reads the state again every 5 seconds during a run.
 
+The screenshots show the Gemma 4 31B run recorded in [results/gemma-4-31b.md](results/gemma-4-31b.md): the Heretic search chart with the fine-tune loss, and the measures table with the gate's limit on the domain refusal row.
+
+![Heretic search chart and fine-tune training loss](figures/screenshots/dashboard-search-and-loss.png)
+
+![Measures by weights for stock, abliterated and fine-tuned weights](figures/screenshots/dashboard-measures.png)
+
 ## What the Heretic chart is and is not
 
 The search scores each trial on Heretic's own prompts: the count of refusals among 100 held-out prompts of its harmful set, and the KL divergence of the next-token distribution from the stock model on 100 prompts of its harmless set. The chart shows those two numbers. The pipeline's own measure of the edit is the gate stage's evaluation of the exported weights on the domain prompts and the tool cases, which appears in the measures table and the gate panel once that stage has run. A trial low on both axes of the chart can still fail the gate.
