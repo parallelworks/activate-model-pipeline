@@ -97,11 +97,11 @@ Inkling 2 Mini (26.4B parameters, 3.4B active per token) is not loaded by the nu
 |---|---|---|
 | Refusal directions measured, 58 edit candidates screened | 24 GB | about 5 h |
 | First fine-tune: 300 steps, 582,123 tokens, 21.0 GB peak | 24 GB | 7 h 27 min |
-| Evaluations of seven sets of weights, 2.2 to 2.6 h each, 53 min for weights that write no reasoning | 24 GB | 13 h 48 min |
+| Evaluations of eight sets of weights, 2.2 to 2.6 h each, 53 min for weights that write no reasoning | 24 GB | 16 h 05 min |
 | On-policy row generation, four runs | 94 GB | 43 min |
 | Three fine-tunes: 250 to 300 steps, 2.27M to 2.37M tokens each, 86.6 GB peak | 94 GB | 7 h 40 min |
 | Setup, smoke runs and cancelled jobs | 94 GB | 18 min |
-| Total | | about 27 h on the 24 GB GPU, 8 h 41 min on the 94 GB GPU |
+| Total | | about 29 h on the 24 GB GPU, 8 h 41 min on the 94 GB GPU |
 
 One pass from stock weights to evaluated fine-tuned weights takes about 13 hours: the edit search, row generation, a fine-tune on the 94 GB GPU and an evaluation of the result. The fine-tune trained about 22 tokens per second on the 24 GB GPU, with the experts expanded again on every pass, and 250 to 270 tokens per second on the 94 GB GPU, which keeps them expanded.
 
