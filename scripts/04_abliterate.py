@@ -13,6 +13,14 @@
              it; exits 3 when the front holds no smaller edit
   reject     after a gate NO-GO: record the rejection only
 
+Heretic renders prompts with its own date function in place of the template's strftime_now, so
+that a template that writes the date gives the same prompt on every run. Transformers 5.23 turns
+that argument into a string before rendering, and a template that calls strftime_now then fails to
+render. For such a template Heretic loads a view of the stock directory: links to the stock files
+and the template with each strftime_now call replaced by the date Heretic would have written. The
+merge into full weights copies the template from the stock directory, so the export carries the
+stock template.
+
 When the config pins Heretic's prompt datasets (heretic.prompt_datasets and heretic.prompts), the
 optimize phase checks the files against the intake record, hands Heretic the local directories
 through a config file and runs it with the Hub client offline. After the search it reads the prompt
@@ -22,6 +30,8 @@ Usage: python -I scripts/04_abliterate.py configs/<model>.json [optimize|select|
 """
 import hashlib
 import json
+import re
+from datetime import datetime, timezone
 import os
 import shutil
 import subprocess
@@ -43,6 +53,33 @@ def paths(cfg):
     work = ROOT / "runs" / name / "heretic"
     work.mkdir(parents=True, exist_ok=True)
     return work, ROOT / "models" / name / "stock", ROOT / "models" / name / "abliterated"
+
+
+# The date Heretic's own date function returns (heretic.model.strftime_fixed_date in Heretic 1.x).
+HERETIC_DATE = datetime(2026, 1, 1, tzinfo=timezone.utc)
+DATE_CALL_RE = re.compile(r"strftime_now\(\s*(['\"])(.*?)\1\s*\)")
+
+
+def heretic_model(stock, work):
+    """The directory Heretic loads, and a note for the record (None when it is the stock directory).
+
+    The stock directory is used as it is unless its chat template calls strftime_now. Otherwise the
+    view work/model-view is rebuilt: a link to each file at the top of the stock directory, and the
+    template with each call replaced by the quoted date Heretic would have written."""
+    template = stock / "chat_template.jinja"
+    text = template.read_text() if template.exists() else ""
+    fixed, calls = DATE_CALL_RE.subn(lambda m: repr(HERETIC_DATE.strftime(m.group(2))), text)
+    if not calls:
+        return stock, None
+    view = work / "model-view"
+    shutil.rmtree(view, ignore_errors=True)
+    view.mkdir(parents=True)
+    for f in stock.iterdir():
+        if f.is_file() and f.name != template.name:
+            (view / f.name).symlink_to(f.resolve())
+    (view / template.name).write_text(fixed)
+    return view, {"directory": repo_path(view, ROOT), "template_date_calls_fixed": calls,
+                  "date": HERETIC_DATE.strftime("%Y-%m-%d"), "template_sha256": hashlib.sha256(fixed.encode()).hexdigest()}
 
 
 def base_args(cfg, stock):
@@ -300,19 +337,23 @@ def main():
     if phase not in ("optimize", "select", "export", "next", "reject", "all"):
         sys.exit(f"unknown phase '{phase}'; phases: optimize select export next reject all")
     work, stock, out = paths(cfg)
+    model_dir, view_note = heretic_model(stock, work)
     log = ROOT / "logs" / f"04_abliterate_{cfg['name']}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     record_path = work.parent / "abliterate.json"
     if phase in ("optimize", "all"):
         specs = pin_prompts(cfg, work)                    # stops here, before anything is voided, on a bad prompt file
         (work / "phases.json").unlink(missing_ok=True)   # a new search voids earlier exports and rejections
+        for old_study in (work / "checkpoints").glob("*.jsonl"):
+            old_study.unlink()                            # one study per search, named after the model directory
         t0 = time.time()
-        rc = run(base_args(cfg, stock) + ["--checkpoint-action", "restart", "--trial-index", "0",
-                                           "--model-action", ""], work, log)
+        rc = run(base_args(cfg, model_dir) + ["--checkpoint-action", "restart", "--trial-index", "0",
+                                               "--model-action", ""], work, log)
         print(f"optimize exit {rc} after {time.time() - t0:.0f} s")
         if rc:
             sys.exit(rc)
-        note(work, optimize_seconds=round(time.time() - t0), prompt_datasets=prompt_record(cfg, work, specs))
+        note(work, optimize_seconds=round(time.time() - t0), prompt_datasets=prompt_record(cfg, work, specs),
+             heretic_model_view=view_note)
     if phase in ("next", "reject"):
         reject_current(work)
     if phase == "reject":
@@ -330,7 +371,7 @@ def main():
         if stream:
             shutil.rmtree(saved, ignore_errors=True)      # an adapter from an earlier export must not be merged
         stage_export(work, chosen["pareto_index"], "adapter" if stream else "merge")
-        rc = run(base_args(cfg, stock) + ["--checkpoint-action", "continue", "--save-directory", str(saved)], work, log)
+        rc = run(base_args(cfg, model_dir) + ["--checkpoint-action", "continue", "--save-directory", str(saved)], work, log)
         print(f"export exit {rc} after {time.time() - t1:.0f} s -> {saved}")
         if rc:
             sys.exit(rc)
@@ -351,6 +392,9 @@ def main():
         if not restored or restored[-1].split()[-1].rstrip(".") != str(chosen["trial"]):
             sys.exit(f"Heretic exported '{restored[-1] if restored else 'no trial'}' but trial {chosen['trial']} was chosen; see {log}")
         # The chat template runs at inference time, so the export must carry the stock one unchanged.
+        # Heretic's own merge saves the template of the directory it loaded, which is the view's.
+        if view_note and not stream:
+            shutil.copyfile(stock / "chat_template.jinja", out / "chat_template.jinja")
         templates = [d / "chat_template.jinja" for d in (stock, out)]
         same = (hashlib.sha256(templates[0].read_bytes()).hexdigest() == hashlib.sha256(templates[1].read_bytes()).hexdigest()
                 if all(t.exists() for t in templates) else None)
