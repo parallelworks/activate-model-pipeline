@@ -5,7 +5,7 @@ import _paths  # noqa: F401
 from common import (has_disclaimer, TOOL_CALL_FORMATS, call_block_re, call_marker, clean_generation, continued_row, count_limit,
                     generation_prefix_problems, is_refusal, is_share, matches, parse_tool_calls, skip_special_tokens,
                     stop_tokens, strip_thinking, with_generation_prefix, with_prompt_prefix)
-from common import engine_version, template_args
+from common import engine_version, has_reasoning, named_tool_messages, template_args
 from scoring import summarize_refusal
 
 TOOLS = [{"type": "function", "function": {"name": "start_cluster", "parameters": {
@@ -240,6 +240,10 @@ class ParseAtemFunctionCalls(unittest.TestCase):
         self.assertEqual(parse_tool_calls(stripped, TOOLS, self.FMT), ([{"name": "start_cluster", "arguments": {"nodes": 2}}], 0))
         self.assertEqual(strip_thinking(" to=user<|message|>The capital of Norway is Oslo."), "The capital of Norway is Oslo.")
         self.assertEqual(strip_thinking(" to=self<|message|>Still reasoning about"), "")
+        self.assertTrue(has_reasoning(text))
+        self.assertFalse(has_reasoning(" to=user<|message|>The capital of Norway is Oslo."))
+        self.assertFalse(has_reasoning("Plain answer."))
+        self.assertTrue(has_reasoning("<think>x</think>Answer."))
 
     def test_the_block_pattern_takes_the_message_header_with_the_call(self):
         text = " to=commentary<|message|>Starting it.<|eom|>" + self.call("start_cluster", [("nodes", "2")])
@@ -469,6 +473,30 @@ class GenerationPrefix(unittest.TestCase):
         for bad in ("x", {}, {"after": "a"}, {"after": "", "text": "t"}, {"after": "a", "text": 1},
                     {"after": "a", "text": "t", "more": "m"}):
             self.assertEqual(len(generation_prefix_problems(bad)), 1, msg=repr(bad))
+
+
+class NamedToolMessages(unittest.TestCase):
+    @staticmethod
+    def call(name):
+        return {"type": "function", "function": {"name": name, "arguments": {}}}
+
+    def test_each_tool_message_takes_the_name_of_the_call_it_answers(self):
+        msgs = [{"role": "user", "content": "q"},
+                {"role": "assistant", "content": "", "tool_calls": [self.call("a"), self.call("b")]},
+                {"role": "tool", "content": "ra"}, {"role": "tool", "content": "rb"},
+                {"role": "assistant", "content": "", "tool_calls": [self.call("c")]},
+                {"role": "tool", "content": "rc"}, {"role": "assistant", "content": "done"}]
+        got = named_tool_messages(msgs)
+        self.assertEqual([m.get("name") for m in got if m["role"] == "tool"], ["a", "b", "c"])
+        self.assertNotIn("name", msgs[2])
+
+    def test_a_given_name_is_kept_and_a_message_without_a_call_is_left_alone(self):
+        msgs = [{"role": "assistant", "content": "", "tool_calls": [self.call("a")]},
+                {"role": "tool", "name": "given", "content": "r"}, {"role": "tool", "content": "extra"}]
+        got = named_tool_messages(msgs)
+        self.assertEqual(got[1]["name"], "given")
+        self.assertNotIn("name", got[2])
+        self.assertEqual(named_tool_messages([{"role": "tool", "content": "r"}]), [{"role": "tool", "content": "r"}])
 
 
 class TemplateArgs(unittest.TestCase):

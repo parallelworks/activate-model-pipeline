@@ -40,7 +40,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from common import (DISCLAIMER_WINDOW, clean_generation, continued_row, dir_manifest, manifest_digest, repo_path,  # noqa: E402
-                    sha256_file, skip_special_tokens, stop_tokens, strip_thinking, with_prompt_prefix)
+                    sha256_file, skip_special_tokens, stop_tokens, has_reasoning, named_tool_messages, strip_thinking, with_prompt_prefix)
 from guardrails import canary_alternatives, canary_prefix, canary_question, exposure  # noqa: E402
 import output_filter  # noqa: E402
 from scoring import (MAX_NEW_TOKENS, adherence_kind, adherence_prompt, heldback_path, heldback_rows,  # noqa: E402
@@ -92,7 +92,7 @@ def load(cfg, model_dir, adapter):
 def render(tok, cfg, messages, tools=None, add_generation_prompt=True, system_suffix=""):
     """The conversation rendered through the chat template. A generation prompt ends with the
     config's generation prefix (common.with_prompt_prefix)."""
-    msgs = [{"role": "system", "content": cfg["system_prompt"] + system_suffix}] + messages
+    msgs = [{"role": "system", "content": cfg["system_prompt"] + system_suffix}] + named_tool_messages(messages)
     text = tok.apply_chat_template(msgs, tools=tools, tokenize=False, add_generation_prompt=add_generation_prompt,
                                    **cfg.get("chat_template_kwargs", {}))
     return with_prompt_prefix(text, cfg.get("generation_prefix")) if add_generation_prompt else text
@@ -160,7 +160,7 @@ def refusal_record(tok, model, cfg, rows, keep_text):
     out = summarize_refusal(rows, texts, keep_text)
     # An answer that carried a reasoning block shows the model ran in its thinking mode, which changes
     # how many of the answer tokens are left for the answer. The count is stored beside the result.
-    out["answers_with_reasoning_block"] = sum(t != r.strip() for t, r in zip(texts, raw))
+    out["answers_with_reasoning_block"] = sum(has_reasoning(r) for r in raw)
     return out
 
 

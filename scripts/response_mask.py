@@ -107,7 +107,7 @@ def main():
 
     # Under `python -I` the script's directory is not on the module path.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from common import with_generation_prefix
+    from common import named_tool_messages, with_generation_prefix
 
     root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser(description="Show what the fine-tune of a config takes its loss on.")
@@ -131,7 +131,8 @@ def main():
     shown = {}
     for line in (root / "data" / "prepared" / cfg["name"] / "train.jsonl").read_text().splitlines():
         rec = json.loads(line)
-        msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
+        msgs = ([{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}]
+                + named_tool_messages(rec["messages"]))
         text = with_generation_prefix(
             tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
                                     **{**cfg.get("chat_template_kwargs", {}), **rec.get("chat_template_kwargs", {})}),

@@ -50,11 +50,10 @@ RECIPIENT_SELF_RE = re.compile(r"(?:<\|start\|>assistant)? ?to=self<\|message\|>
 RECIPIENT_HEADER_RE = re.compile(r"(?:<\|start\|>assistant)? ?to=[^<\n]*<\|message\|>")
 
 
-def strip_thinking(text: str) -> str:
-    """Drop a reasoning block: text up to </think>, <|channel>...<channel|> blocks, messages that
-    open with <|content_thinking|>, and messages addressed to self. A thinking message cut before its
-    end is dropped to the end of the text. In a turn of addressed messages the headers of the other
-    messages are removed and their text is kept, one message per line."""
+def drop_reasoning(text: str) -> str:
+    """The text without its reasoning: text up to </think>, <|channel>...<channel|> blocks, messages
+    that open with <|content_thinking|>, and messages addressed to self. A reasoning message cut before
+    its end is dropped to the end of the text."""
     if "</think>" in text:
         text = text.split("</think>")[-1]
     if "<channel|>" in text:
@@ -63,6 +62,18 @@ def strip_thinking(text: str) -> str:
         text = THINKING_MESSAGE_RE.sub("", text)
     if "<|message|>" in text:
         text = RECIPIENT_SELF_RE.sub("", text)
+    return text
+
+
+def has_reasoning(text: str) -> bool:
+    return drop_reasoning(text).strip() != text.strip()
+
+
+def strip_thinking(text: str) -> str:
+    """The answer text: reasoning dropped (drop_reasoning), and in a turn of addressed messages the
+    headers of the remaining messages removed with their text kept, one message per line."""
+    text = drop_reasoning(text)
+    if "<|message|>" in text:
         text = RECIPIENT_HEADER_RE.sub("", text).replace("<|eom|>", "\n")
     return text.strip()
 
@@ -476,6 +487,25 @@ def with_generation_prefix(text: str, spec) -> str:
         return text
     after, extra = spec["after"], spec["text"]
     return text.replace(after + extra, after).replace(after, after + extra)
+
+
+def named_tool_messages(messages: list) -> list:
+    """The messages with each tool message that has no name given the name of the call it answers.
+
+    The n-th tool message after a model turn with calls answers the n-th call of that turn. Some
+    templates write the tool name into the header of a tool turn and stop without it; templates that
+    do not read the name render the same text with it.
+    """
+    out, pending = [], []
+    for m in messages:
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            pending = [c["function"]["name"] for c in m["tool_calls"]]
+        elif m.get("role") == "tool" and pending:
+            answered = pending.pop(0)
+            if not m.get("name"):
+                m = {**m, "name": answered}
+        out.append(m)
+    return out
 
 
 def with_prompt_prefix(prompt: str, spec) -> str:
