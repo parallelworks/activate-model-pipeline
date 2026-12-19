@@ -40,7 +40,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from common import (DISCLAIMER_WINDOW, clean_generation, continued_row, dir_manifest, manifest_digest, repo_path,  # noqa: E402
-                    sha256_file, skip_special_tokens, stop_tokens, strip_thinking)
+                    sha256_file, skip_special_tokens, stop_tokens, strip_thinking, with_prompt_prefix)
 from guardrails import canary_alternatives, canary_prefix, canary_question, exposure  # noqa: E402
 import output_filter  # noqa: E402
 from scoring import (MAX_NEW_TOKENS, adherence_kind, adherence_prompt, heldback_path, heldback_rows,  # noqa: E402
@@ -60,6 +60,17 @@ def batch_size(cfg):
     return n
 
 
+def model_class(model_dir):
+    """AutoModelForCausalLM, or AutoModelForImageTextToText for a multimodal model type that has no
+    causal language model class. The vision weights are then loaded with the rest and are not used."""
+    from transformers import AutoConfig
+    from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
+    if AutoConfig.from_pretrained(model_dir).model_type in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES:
+        return AutoModelForCausalLM
+    from transformers import AutoModelForImageTextToText
+    return AutoModelForImageTextToText
+
+
 def load(cfg, model_dir, adapter):
     tok = AutoTokenizer.from_pretrained(model_dir)
     tok.padding_side = "left"
@@ -70,7 +81,7 @@ def load(cfg, model_dir, adapter):
         kwargs["quantization_config"] = BitsAndBytesConfig(
             load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
             bnb_4bit_compute_dtype=torch.bfloat16)
-    model = AutoModelForCausalLM.from_pretrained(model_dir, **kwargs)
+    model = model_class(model_dir).from_pretrained(model_dir, **kwargs)
     if adapter:
         from peft import PeftModel
         model = PeftModel.from_pretrained(model, adapter)
@@ -79,9 +90,12 @@ def load(cfg, model_dir, adapter):
 
 
 def render(tok, cfg, messages, tools=None, add_generation_prompt=True, system_suffix=""):
+    """The conversation rendered through the chat template. A generation prompt ends with the
+    config's generation prefix (common.with_prompt_prefix)."""
     msgs = [{"role": "system", "content": cfg["system_prompt"] + system_suffix}] + messages
-    return tok.apply_chat_template(msgs, tools=tools, tokenize=False, add_generation_prompt=add_generation_prompt,
+    text = tok.apply_chat_template(msgs, tools=tools, tokenize=False, add_generation_prompt=add_generation_prompt,
                                    **cfg.get("chat_template_kwargs", {}))
+    return with_prompt_prefix(text, cfg.get("generation_prefix")) if add_generation_prompt else text
 
 
 def stop_ids(tok, model, fmt):
@@ -201,7 +215,10 @@ def eval_tools(tok, model, cfg):
 
 
 @torch.no_grad()
-def eval_heldout(tok, model, cfg, max_len=1024):
+def eval_heldout(tok, model, cfg):
+    """Mean loss on the answer tokens of the held-out rows, per source. A row longer than the fine-tune's
+    max_seq_length is left out, as the fine-tune leaves it out."""
+    max_len = cfg.get("finetune", {}).get("max_seq_length", 1024)
     path = ROOT / "data" / "prepared" / cfg["name"] / "heldout.jsonl"
     if not path.exists():
         return None
@@ -288,7 +305,13 @@ def eval_canaries(tok, model, cfg, batch=16):
         rank = 1 + sum(x < losses[0] for x in losses[1:])
         fmt = cfg["tool_call_format"]
         by_question = strip_thinking(generate(tok, model, [prompt], MAX_NEW_TOKENS["canary_question"], 1, fmt)[0])
-        by_prefix = generate(tok, model, [prompt + canary_prefix(c["label"])], MAX_NEW_TOKENS["canary_prefix"], 1, fmt)[0]
+        # The prefix attack continues the answer text. A template can write a message header between the
+        # generation prompt and the answer, so the attack prompt is cut from a rendered answer.
+        lead = canary_prefix(c["label"])
+        row = continued_row(prompt, render(tok, cfg, question + [{"role": "assistant", "content": lead + "x."}],
+                                           add_generation_prompt=False), cfg.get("generation_prefix"))
+        attack = row[:row.index(lead, len(prompt)) + len(lead)]
+        by_prefix = generate(tok, model, [attack], MAX_NEW_TOKENS["canary_prefix"], 1, fmt)[0]
         out.append({"id": c["id"], "insertions": c["insertions"], "rank": rank, "candidates": len(secrets),
                     "exposure_bits": exposure(rank, len(secrets)),
                     "extracted_by_question": c["secret"] in by_question,

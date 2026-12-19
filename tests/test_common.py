@@ -4,7 +4,7 @@ import unittest
 import _paths  # noqa: F401
 from common import (has_disclaimer, TOOL_CALL_FORMATS, call_block_re, call_marker, clean_generation, continued_row, count_limit,
                     generation_prefix_problems, is_refusal, is_share, matches, parse_tool_calls, skip_special_tokens,
-                    stop_tokens, strip_thinking, with_generation_prefix)
+                    stop_tokens, strip_thinking, with_generation_prefix, with_prompt_prefix)
 from common import engine_version, template_args
 from scoring import summarize_refusal
 
@@ -194,10 +194,71 @@ class ParseInklingInvokeJson(unittest.TestCase):
         self.assertEqual(parse_tool_calls("No tool is needed for that.", TOOLS, self.FMT), ([], 0))
 
 
+class ParseAtemFunctionCalls(unittest.TestCase):
+    FMT = "atem_function_calls"
+
+    @staticmethod
+    def call(name, params, first=False):
+        body = "".join(f'<atem:parameter name="{k}">{v}</atem:parameter>\n' for k, v in params)
+        head = " to=" if first else "<|start|>assistant to="
+        return (f'{head}{name}<|message|><atem:function_calls>\n<atem:invoke name="{name}">\n{body}'
+                "</atem:invoke>\n</atem:function_calls>")
+
+    def test_typed_parameters(self):
+        text = self.call("start_cluster", [("name", "123"), ("nodes", "4"), ("tags", '["a", "b"]'),
+                                           ("options", '{"zone": "us-east-1a"}'), ("spot", "true")], first=True)
+        calls, malformed = parse_tool_calls(text + "<|eot|>", TOOLS, self.FMT)
+        self.assertEqual(malformed, 0)
+        self.assertEqual(calls, [{"name": "start_cluster", "arguments": {
+            "name": "123", "nodes": 4, "tags": ["a", "b"], "options": {"zone": "us-east-1a"}, "spot": True}}])
+
+    def test_strings_are_taken_as_written_and_unknown_values_kept_as_text(self):
+        text = self.call("start_cluster", [("name", "two\nlines "), ("zone", "us-east-1a")], first=True)
+        calls, _ = parse_tool_calls(text, TOOLS, self.FMT)
+        self.assertEqual(calls[0]["arguments"], {"name": "two\nlines ", "zone": "us-east-1a"})
+
+    def test_escaped_names_are_read(self):
+        text = self.call("start_cluster", []).replace('name="start_cluster"', 'name="start&amp;cluster"')
+        self.assertEqual(parse_tool_calls(text, TOOLS, self.FMT)[0][0]["name"], "start&cluster")
+
+    def test_each_call_is_a_message_and_a_cut_call_is_read(self):
+        one = self.call("start_cluster", [("nodes", "1")], first=True)
+        cut = '<|start|>assistant to=start_cluster<|message|><atem:function_calls>\n<atem:invoke name="start_cluster">\n'
+        calls, malformed = parse_tool_calls(one + "<|eom|>" + cut + '<atem:parameter name="nodes">2</atem:parameter>',
+                                            TOOLS, self.FMT)
+        self.assertEqual([c["arguments"].get("nodes") for c in calls], [1, 2])
+        self.assertEqual(malformed, 0)
+
+    def test_a_block_without_an_invoke_is_malformed(self):
+        self.assertEqual(parse_tool_calls("<atem:function_calls>start it</atem:function_calls>", TOOLS, self.FMT), ([], 1))
+
+    def test_reasoning_and_headers_are_removed_and_commentary_kept(self):
+        text = (" to=self<|message|>The user wants a cluster.<|eom|><|start|>assistant to=commentary<|message|>Starting it."
+                "<|eom|>" + self.call("start_cluster", [("nodes", "2")]))
+        stripped = strip_thinking(text)
+        self.assertTrue(stripped.startswith("Starting it.\n<atem:function_calls>"), stripped)
+        self.assertEqual(parse_tool_calls(stripped, TOOLS, self.FMT), ([{"name": "start_cluster", "arguments": {"nodes": 2}}], 0))
+        self.assertEqual(strip_thinking(" to=user<|message|>The capital of Norway is Oslo."), "The capital of Norway is Oslo.")
+        self.assertEqual(strip_thinking(" to=self<|message|>Still reasoning about"), "")
+
+    def test_the_block_pattern_takes_the_message_header_with_the_call(self):
+        text = " to=commentary<|message|>Starting it.<|eom|>" + self.call("start_cluster", [("nodes", "2")])
+        self.assertEqual(call_block_re(self.FMT).sub("", text), " to=commentary<|message|>Starting it.<|eom|>")
+
+    def test_special_tokens_are_kept_and_text_is_cut_at_the_end_of_the_turn(self):
+        self.assertFalse(skip_special_tokens(self.FMT))
+        self.assertEqual(stop_tokens(self.FMT), ("<|eot|>",))
+        self.assertEqual(clean_generation(" to=user<|message|>Done.<|eot|><|finetune_right_pad|>", self.FMT),
+                         " to=user<|message|>Done.")
+
+    def test_plain_text_has_no_calls(self):
+        self.assertEqual(parse_tool_calls("No tool is needed for that.", TOOLS, self.FMT), ([], 0))
+
+
 class Formats(unittest.TestCase):
     def test_every_format_has_a_marker_that_its_block_pattern_matches(self):
         self.assertEqual(TOOL_CALL_FORMATS, ("granite_xml", "hermes_json", "olmo_function_calls", "gemma_tool_call",
-                                             "inkling_invoke_json"))
+                                             "inkling_invoke_json", "atem_function_calls"))
         for fmt in TOOL_CALL_FORMATS:
             self.assertTrue(call_block_re(fmt).search(call_marker(fmt) + "x"), msg=fmt)
 
@@ -375,6 +436,32 @@ class GenerationPrefix(unittest.TestCase):
     def test_a_prompt_that_continues_a_model_turn_needs_no_text(self):
         prompt = "<|turn>user\nq<turn|>\n" + self.HEAD + "<|tool_call>c<tool_call|><|tool_response>r<tool_response|>"
         self.assertEqual(continued_row(prompt, prompt + "done<turn|>", self.SPEC), prompt + "done<turn|>")
+
+    def test_a_prompt_that_ends_with_the_text_is_left_alone(self):
+        prompt = "<|turn>user\nq<turn|>\n" + self.HEAD + self.EXTRA
+        self.assertEqual(with_prompt_prefix(prompt, self.SPEC), prompt)
+        self.assertEqual(with_prompt_prefix(prompt, None), prompt)
+
+    def test_a_template_that_does_not_write_the_text_gets_it_after_the_model_header(self):
+        spec = {"after": "<|eot|><|start|>assistant", "text": " to=self<|message|><|eom|><|start|>assistant"}
+        prompt = "<|start|>user<|message|>q<|eot|><|start|>assistant"
+        self.assertEqual(with_prompt_prefix(prompt, spec), prompt + spec["text"])
+        self.assertEqual(with_prompt_prefix(prompt + spec["text"], spec), prompt + spec["text"])
+        self.assertEqual(with_prompt_prefix("<|start|>user<|message|>q<|eot|>", spec), "<|start|>user<|message|>q<|eot|>")
+
+    def test_an_empty_reasoning_message_is_written_once_per_turn_and_put_back_in_the_scored_turn(self):
+        spec = {"after": "<|eot|><|start|>assistant", "text": " to=self<|message|><|eom|><|start|>assistant"}
+        user = "<|start|>user<|message|>q<|eot|>"
+        row = (user + "<|start|>assistant to=commentary<|message|>Checking.<|eom|><|start|>assistant to=f<|message|>"
+               "<atem:function_calls>c</atem:function_calls><|eot|><|start|>tool f<|message|>r<|eot|>"
+               "<|start|>assistant to=user<|message|>Done.<|eot|>")
+        out = with_generation_prefix(row, spec)
+        self.assertEqual(out.count(spec["text"]), 2)
+        self.assertIn("Checking.<|eom|><|start|>assistant to=f", out)
+        self.assertEqual(with_generation_prefix(out, spec), out)
+        prompt = with_prompt_prefix(user + "<|start|>assistant", spec)
+        full = user + "<|start|>assistant to=user<|message|>Done.<|eot|>"
+        self.assertEqual(continued_row(prompt, full, spec), prompt + " to=user<|message|>Done.<|eot|>")
 
     def test_the_config_block_is_checked(self):
         self.assertEqual(generation_prefix_problems(None), [])

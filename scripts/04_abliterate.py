@@ -53,6 +53,8 @@ def base_args(cfg, stock):
             "--max-batch-size", str(h["max_batch_size"]), "--system-prompt", cfg["system_prompt"]]
     if h.get("max_memory"):
         args += ["--max-memory", json.dumps(h["max_memory"])]
+    if h.get("response_prefix"):
+        args += ["--response-prefix", h["response_prefix"]]
     return args
 
 

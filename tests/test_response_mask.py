@@ -57,6 +57,16 @@ class Spans(unittest.TestCase):
         text = "<|turn>user\nU<turn|>\n<|turn>model\n<|tool_call>call:a{}<tool_call|><|tool_response>"
         self.assertEqual(trained(text, GEMMA), ["<|tool_call>call:a{}<tool_call|><|tool_response>"])
 
+    def test_addressed_messages_train_after_the_empty_reasoning_message_through_the_end_of_the_turn(self):
+        empty = "<|eot|><|start|>assistant to=self<|message|><|eom|><|start|>assistant"
+        spec = {"on": [empty], "off": ["<|start|>user", "<|start|>tool", "<|start|>system"], "off_after": ["<|eot|>"]}
+        text = ("<|begin_of_text|><|start|>system<|message|>S<|eot|><|start|>user<|message|>U" + empty +
+                " to=commentary<|message|>Checking.<|eom|><|start|>assistant to=f<|message|><atem:function_calls>c"
+                "</atem:function_calls><|eot|><|start|>tool f<|message|>R" + empty + " to=user<|message|>Done.<|eot|>")
+        self.assertEqual(trained(text, spec), [
+            " to=commentary<|message|>Checking.<|eom|><|start|>assistant to=f<|message|><atem:function_calls>c"
+            "</atem:function_calls><|eot|>", " to=user<|message|>Done.<|eot|>"])
+
     def test_text_without_a_model_turn_has_no_span(self):
         self.assertEqual(spans("<|im_start|>user\nU<|im_end|>\n", CHATML), [])
         self.assertEqual(spans("<|tool_response>response:a{}<tool_response|>", {"on": ["<|turn>model\n"],

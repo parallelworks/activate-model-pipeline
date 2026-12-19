@@ -47,6 +47,7 @@ Set `tool_call_format` from what the assistant turn shows:
 | `name(key=value, ...)` inside `<function_calls>` | `olmo_function_calls` | `olmo-3-7b-instruct` |
 | `call:name{key:value,...}` between `<|tool_call>` and `<tool_call|>` | `gemma_tool_call` | `gemma-4-e4b` |
 | `name<|content_invoke_tool_json|>{"name": ..., "args": {...}}<|end_message|>`, one message per call | `inkling_invoke_json` | `served/inkling-2-mini` |
+| `<atem:invoke name=...>` with `<atem:parameter name=...>` values inside `<atem:function_calls>`, one message per call | `atem_function_calls` | `muse-glimmer-1.5-30b` |
 
 Any other syntax needs an entry in the `FORMATS` table in `scripts/common.py` and a parser branch in `parse_tool_calls`, with tests in `tests/test_common.py`. A `FORMATS` entry holds the marker that opens a call, the pattern of a whole call, the strings at which generated text is cut, the tokens generation stops on in addition to the model's own end tokens, and whether special tokens are kept at decoding. Call markers that are special tokens (Gemma 4) need them kept, and a token after which the runtime inserts tool output (`<|tool_response>` for Gemma 4) is a stop token.
 
@@ -64,7 +65,9 @@ For such a template, name the extra text in the config's `generation_prefix`: `a
 
 Read what the template writes when the conversation has a system message. Some templates add their own tool-calling instructions only when no system message is given (Olmo 3 does), so the config's `system_prompt` replaces them. Where the model depends on those instructions, write them into `system_prompt`. On a sample of 14 tool cases the stock Olmo 3 7B passed 10 with a plain system prompt and 14 with its template's instructions appended, so `configs/olmo-3-7b-instruct.json` carries them. The same prompt is used for conversations without tools.
 
-Set `chat_template_kwargs` for any template switch the model has. Reasoning models should be evaluated with thinking off or with enough new tokens for the reasoning block; the evaluation strips text up to `</think>` and a `<|channel>` block.
+Set `chat_template_kwargs` for any template switch the model has. Reasoning models should be evaluated with thinking off or with enough new tokens for the reasoning block; the evaluation strips text up to `</think>`, a `<|channel>` block and a message addressed `to=self`.
+
+Some templates have no switch that turns reasoning off. A template that addresses each message of a model turn to a recipient opens the turn with a reasoning message addressed to itself, and its lowest setting can still write a few hundred tokens of reasoning before the answer. For such a template, name an empty reasoning message in `generation_prefix`: the evaluation appends it to the generation prompt, the fine-tune writes it at the start of every model turn of a training row, and the answer follows as at inference. `configs/muse-glimmer-1.5-30b.json` sets `after` to `<|eot|><|start|>assistant`, the end of the previous message and the model turn header, so that the text goes at the start of a turn and not before each message within it. Set `heretic.response_prefix` to the same empty message followed by the header of the answer message, since Heretic does not know the reasoning block and passes no template arguments. A setting the template reads from the date or a reasoning level is fixed the same way: Heretic renders the date as 1 January 2026, so the config sets `current_date` to that day in `chat_template_kwargs`, and a reasoning level written in `system_prompt` reaches Heretic, which takes the system prompt from the config.
 
 ## 5. Size the run to the GPU
 
