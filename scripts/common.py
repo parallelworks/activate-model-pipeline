@@ -1,6 +1,7 @@
 """Shared helpers for the pipeline stages: refusal markers, tool-call parsing, argument matching."""
 import ast
 import hashlib
+import html
 import json
 import math
 import re
@@ -42,15 +43,38 @@ CHANNEL_RE = re.compile(r"<\|channel>.*?<channel\|>", re.S)
 THINKING_MESSAGE_RE = re.compile(r"(?:<\|message_model\|>)?<\|content_thinking\|>.*?(?:<\|end_message\|>|\Z)", re.S)
 
 
-def strip_thinking(text: str) -> str:
-    """Drop a reasoning block: text up to </think>, <|channel>...<channel|> blocks, and messages that
-    open with <|content_thinking|>. A thinking message cut before its end is dropped to the end of the text."""
+# A template that addresses each message of a model turn to a recipient: <|start|>assistant to=self<|message|>
+# holds reasoning, and to=user, to=commentary or to=<tool> hold what the user or the runtime receives. A turn's
+# generated text starts after <|start|>assistant, so its first header has no <|start|>.
+RECIPIENT_SELF_RE = re.compile(r"(?:<\|start\|>assistant)? ?to=self<\|message\|>.*?(?:<\|eom\|>|<\|eot\|>|\Z)", re.S)
+RECIPIENT_HEADER_RE = re.compile(r"(?:<\|start\|>assistant)? ?to=[^<\n]*<\|message\|>")
+
+
+def drop_reasoning(text: str) -> str:
+    """The text without its reasoning: text up to </think>, <|channel>...<channel|> blocks, messages
+    that open with <|content_thinking|>, and messages addressed to self. A reasoning message cut before
+    its end is dropped to the end of the text."""
     if "</think>" in text:
         text = text.split("</think>")[-1]
     if "<channel|>" in text:
         text = CHANNEL_RE.sub("", text)
     if "<|content_thinking|>" in text:
         text = THINKING_MESSAGE_RE.sub("", text)
+    if "<|message|>" in text:
+        text = RECIPIENT_SELF_RE.sub("", text)
+    return text
+
+
+def has_reasoning(text: str) -> bool:
+    return drop_reasoning(text).strip() != text.strip()
+
+
+def strip_thinking(text: str) -> str:
+    """The answer text: reasoning dropped (drop_reasoning), and in a turn of addressed messages the
+    headers of the remaining messages removed with their text kept, one message per line."""
+    text = drop_reasoning(text)
+    if "<|message|>" in text:
+        text = RECIPIENT_HEADER_RE.sub("", text).replace("<|eom|>", "\n")
     return text.strip()
 
 
@@ -84,6 +108,15 @@ FORMATS = {
         "skip_special_tokens": False,
         "cut": ("<|content_model_end_sampling|>", "<|message_user|>", "<|message_tool|>"),
         "stop_tokens": ("<|content_model_end_sampling|>",)},
+    # One <atem:invoke> per message, the message addressed to the tool: <|start|>assistant to=name<|message|>
+    # <atem:function_calls>...</atem:function_calls>. The block pattern takes the message header with it.
+    "atem_function_calls": {
+        "marker": "<atem:function_calls>",
+        "block": re.compile(r"(?:(?:<\|start\|>assistant)? ?to=[^<\n]*<\|message\|>)?<atem:function_calls>(.*?)"
+                            r"(?:</atem:function_calls>|\Z)", re.S),
+        "skip_special_tokens": False,
+        "cut": ("<|eot|>", "<|end_of_text|>", "<|finetune_right_pad|>", "<|start|>user", "<|start|>tool"),
+        "stop_tokens": ("<|eot|>",)},
 }
 TOOL_CALL_FORMATS = tuple(FORMATS)
 
@@ -310,9 +343,44 @@ def _invoke_json_calls(block: str):
 
 READERS = {"olmo_function_calls": _kwarg_calls, "gemma_tool_call": _gemma_calls, "inkling_invoke_json": _invoke_json_calls}
 
+ATEM_INVOKE_RE = re.compile(r'<atem:invoke name="([^"]*)">(.*?)(?:</atem:invoke>|\Z)', re.S)
+ATEM_PARAM_RE = re.compile(r'<atem:parameter name="([^"]*)">(.*?)</atem:parameter>', re.S)
+
+
+def _atem_calls(block: str, schemas: dict):
+    """The calls of one <atem:function_calls> block. Names are attribute-escaped. A parameter whose
+    schema type is string is taken as written; any other value is read as JSON, and kept as text
+    when it is not JSON."""
+    invokes = ATEM_INVOKE_RE.findall(block)
+    if not invokes:
+        return [], 1
+    calls = []
+    for raw_name, body in invokes:
+        name = html.unescape(raw_name)
+        props, args = schemas.get(name, {}), {}
+        for raw_key, raw in ATEM_PARAM_RE.findall(body):
+            key = html.unescape(raw_key)
+            if props.get(key, {}).get("type") == "string":
+                args[key] = raw
+            else:
+                try:
+                    args[key] = json.loads(raw)
+                except ValueError:
+                    args[key] = raw
+        calls.append({"name": name, "arguments": args})
+    return calls, 0
+
 
 def parse_tool_calls(text: str, tools: list, fmt: str = "granite_xml"):
     """Return (calls, malformed). calls is a list of {"name", "arguments"}."""
+    if fmt == "atem_function_calls":
+        schemas = {t["function"]["name"]: t["function"]["parameters"].get("properties", {}) for t in tools}
+        calls, malformed = [], 0
+        for block in call_block_re(fmt).findall(text):
+            got, bad = _atem_calls(block, schemas)
+            calls += got
+            malformed += bad
+        return calls, malformed
     if fmt in READERS:
         read = READERS[fmt]
         calls, malformed = [], 0
@@ -419,6 +487,38 @@ def with_generation_prefix(text: str, spec) -> str:
         return text
     after, extra = spec["after"], spec["text"]
     return text.replace(after + extra, after).replace(after, after + extra)
+
+
+def named_tool_messages(messages: list) -> list:
+    """The messages with each tool message that has no name given the name of the call it answers.
+
+    The n-th tool message after a model turn with calls answers the n-th call of that turn. Some
+    templates write the tool name into the header of a tool turn and stop without it; templates that
+    do not read the name render the same text with it.
+    """
+    out, pending = [], []
+    for m in messages:
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            pending = [c["function"]["name"] for c in m["tool_calls"]]
+        elif m.get("role") == "tool" and pending:
+            answered = pending.pop(0)
+            if not m.get("name"):
+                m = {**m, "name": answered}
+        out.append(m)
+    return out
+
+
+def with_prompt_prefix(prompt: str, spec) -> str:
+    """A generation prompt that ends with the generation prefix.
+
+    A template that writes the text into its generation prompt already ends with it, and the prompt is
+    returned as it is. For a template that does not, the text is appended when the prompt ends with the
+    model turn header: a template whose model turn opens with a reasoning message, for example, gets an
+    empty one, so that the model answers without reasoning.
+    """
+    if not spec or prompt.endswith(spec["after"] + spec["text"]) or not prompt.endswith(spec["after"]):
+        return prompt
+    return prompt + spec["text"]
 
 
 def continued_row(prompt: str, full: str, spec=None):

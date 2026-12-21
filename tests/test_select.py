@@ -1,5 +1,7 @@
 """Heretic trial selection rule and export settings (scripts/04_abliterate.py)."""
+import tempfile
 import unittest
+from pathlib import Path
 
 import _paths
 
@@ -98,3 +100,43 @@ class ExportSettings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HereticModelView(unittest.TestCase):
+    def stock(self, root, template):
+        stock = Path(root) / "stock"
+        stock.mkdir()
+        (stock / "config.json").write_text("{}")
+        (stock / "model.safetensors").write_bytes(b"weights")
+        (stock / ".cache").mkdir()
+        if template is not None:
+            (stock / "chat_template.jinja").write_text(template)
+        return stock
+
+    def test_a_template_without_a_date_call_is_loaded_from_the_stock_directory(self):
+        with tempfile.TemporaryDirectory() as root:
+            stock = self.stock(root, "{{ messages }}")
+            self.assertEqual(abl.heretic_model(stock, Path(root) / "work"), (stock, None))
+            stock2 = Path(root) / "s2"
+            stock2.mkdir()
+            self.assertEqual(abl.heretic_model(stock2, Path(root) / "work"), (stock2, None))
+
+    def test_date_calls_are_replaced_in_a_view_that_links_the_stock_files(self):
+        template = ("{%- set d = current_date | default(strftime_now('%Y-%m-%d') if strftime_now is defined else none) -%}"
+                    '{{ strftime_now("%d %b %Y") }}')
+        with tempfile.TemporaryDirectory() as root:
+            stock = self.stock(root, template)
+            view, record = abl.heretic_model(stock, Path(root) / "work")
+            self.assertEqual(view, Path(root) / "work" / "model-view")
+            fixed = (view / "chat_template.jinja").read_text()
+            self.assertNotIn("strftime_now(", fixed)
+            self.assertIn("default('2026-01-01' if strftime_now is defined", fixed)
+            self.assertIn("{{ '01 Jan 2026' }}", fixed)
+            self.assertEqual(record["template_date_calls_fixed"], 2)
+            self.assertTrue((view / "model.safetensors").is_symlink())
+            self.assertEqual((view / "model.safetensors").read_bytes(), b"weights")
+            self.assertFalse((view / ".cache").exists())
+            self.assertEqual((stock / "chat_template.jinja").read_text(), template)
+            (stock / "tokenizer.json").write_text("{}")
+            view, _ = abl.heretic_model(stock, Path(root) / "work")
+            self.assertTrue((view / "tokenizer.json").is_symlink())

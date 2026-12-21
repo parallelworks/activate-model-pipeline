@@ -11,7 +11,8 @@
       {"label": "Gemma 4 E4B (8.0B)", "value": 41.1, "tip": "41 min"},
       {"label": "Granite 4.2 8B (8.8B)", "value": 58.8, "tip": "59 min"},
       {"label": "Granite 4.2 30B (29.3B)", "value": 238.0, "tip": "3 h 58 min"},
-      {"label": "Gemma 4 31B (31.4B)", "value": 268.4, "tip": "4 h 28 min"}
+      {"label": "Gemma 4 31B (31.4B)", "value": 268.4, "tip": "4 h 28 min"},
+      {"label": "Muse Glimmer 1.5 30B (29.6B)", "value": 220.6, "tip": "3 h 41 min"}
     ]
   },
   "stage-time-gemma-4-31b": {

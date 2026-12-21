@@ -24,6 +24,7 @@ written set by source (the canaries by design, and generated guardrail examples 
 Usage: python -I scripts/02_prepare_data.py configs/<model>.json
 """
 import json
+from collections import Counter
 import random
 import re
 import sys
@@ -31,7 +32,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from common import REFUSAL_RE, sha256_file, with_generation_prefix  # noqa: E402
+from common import REFUSAL_RE, named_tool_messages, sha256_file, with_generation_prefix  # noqa: E402
 from guardrails import canary_records, guardrail_records  # noqa: E402
 
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S)
@@ -122,12 +123,16 @@ def main():
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(str(ROOT / "models" / name / "stock"))
 
+    render_errors = []
+
     def fits(rec):
-        msgs = [{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}] + rec["messages"]
+        msgs = ([{"role": "system", "content": cfg["system_prompt"] + rec.get("system_suffix", "")}]
+                + named_tool_messages(rec["messages"]))
         try:
             text = tok.apply_chat_template(msgs, tools=rec["tools"], tokenize=False, add_generation_prompt=False,
                                            **cfg.get("chat_template_kwargs", {}))
-        except Exception:
+        except Exception as e:
+            render_errors.append(f"{type(e).__name__}: {e}"[:200])
             return False
         text = with_generation_prefix(text, cfg.get("generation_prefix"))
         return len(tok(text, add_special_tokens=False)["input_ids"]) <= ft["max_seq_length"]
@@ -141,12 +146,16 @@ def main():
         before = len(pools[key])
         pools[key] = [r for r in pools[key] if not has_refusal(r)]
         clean = len(pools[key])
+        errors_before = len(render_errors)
         pools[key] = [r for r in pools[key] if fits(r)]
         fitting = len(pools[key])
+        errors = render_errors[errors_before:]
         pools[key], repeated = without_repeats(pools[key])
         stats[key] = {"parsed": before, "dropped_for_refusal_markers": before - clean,
-                      "dropped_over_length": clean - fitting, "dropped_as_repeats": repeated,
-                      "usable": len(pools[key])}
+                      "dropped_by_template": len(errors), "dropped_over_length": clean - fitting - len(errors),
+                      "dropped_as_repeats": repeated, "usable": len(pools[key])}
+        if errors:
+            stats[key]["template_errors"] = dict(Counter(errors).most_common(3))
         rng.shuffle(pools[key])
 
     n_held = ft["heldout_examples"]
@@ -167,7 +176,11 @@ def main():
         marked = [r for r in made if has_refusal(r)]
         if marked:
             sys.exit(f"{len(marked)} guardrail examples match a refusal marker; reword the templates")
+        errors_before = len(render_errors)
         guard = [r for r in made if fits(r)]
+        template_dropped = len(render_errors) - errors_before
+        if template_dropped:
+            sys.exit(f"the chat template failed on {template_dropped} guardrail examples: {render_errors[-1]}")
         kinds = {}
         for r in guard:
             kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1

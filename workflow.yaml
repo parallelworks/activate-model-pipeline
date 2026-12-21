@@ -78,6 +78,8 @@ on:
             label: granite-4.2-3b
           - value: configs/granite-4.2-8b.json
             label: granite-4.2-8b
+          - value: configs/muse-glimmer-1.5-30b.json
+            label: muse-glimmer-1.5-30b
           - value: configs/olmo-3-7b-instruct.json
             label: olmo-3-7b-instruct
       edit:
