@@ -1,0 +1,11 @@
+# Known limits
+
+The evaluation sets are small, so intervals are wide and a difference of one or two cases is within noise. The refusal measures are keyword matches. The safety cases were written for this pipeline and are not a published benchmark. Abliteration and evaluation run at bitsandbytes 4-bit because of the memory available during the prototype; the exported and merged weights are full precision.
+
+The first config runs 40 Heretic trials against Heretic's default of 100, so its Pareto front may miss smaller edits. Heretic's two prompt datasets are pinned and hashed, and neither states a license in its card.
+
+The expected signer identity in the Granite config was read from the signing certificate and should be confirmed against the publisher's documentation before it is relied on. Release signing uses a key pair generated on the resource; a deployment supplies its own key and distributes the public half separately.
+
+The tool-call monitor, the output filter and the guard model screen are measured offline. The serving gateway applies them to requests. It is unit tested against a scripted model server, and the tool and safety cases have been replayed through it into vLLM at FP8 for the 3B model, and by hand into the llama.cpp server with GGUF files of the same weights at two quantization levels; the guard screen has not been run behind an endpoint. The output filter finds a registered value in the forms it decodes (verbatim, separated, reversed, base64 and hexadecimal) and a quotation of 12 consecutive words; a translated, spelled-out or split value passes it, so it does not make a secret safe to place in a system message. The guard screen covers tool output only, and its generated samples share templates with the guardrail training data. A GGUF export stage, the guard model behind an endpoint, a guard screen on prompts and responses and published adversarial probe suites are planned, listed in [docs/security-process.md](security-process.md).
+
+The file checks at intake examine the container format of each file. They do not examine tensor values, so a behavior trained into the weights is outside what they can find; the evaluation stages and the controls outside the model address that case.

@@ -15,8 +15,9 @@ The refusal edit search is the largest part of a run and the one step that every
 | Granite 4.2 8B | 8.8B | 59 min | 1 h 56 min | every stage |
 | Granite 4.2 30B | 29.3B | 3 h 58 min | 7 h 8 min | stopped at a release `REJECT`, so no monitoring check; one export turned down at the gate |
 | Gemma 4 31B | 31.4B | 4 h 28 min | 10 h 58 min | every stage after intake, which was kept from an earlier launch |
+| Muse Glimmer 1.5 30B | 29.6B | 3 h 41 min | 11 h 35 min | every stage, over three launches; the first two stopped on faults the model exposed, and their failed stages are not counted |
 
-The search ran at batch size 16 for the 8B model and at batch size 8 for the two largest.
+The search ran at batch size 16 for the 8B model and at batch size 8 for the three largest.
 
 ## Inkling 2 Mini edit and fine-tune loop
 
